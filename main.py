@@ -2,6 +2,7 @@
 """Structured game-data extraction from live processes and full-memory minidumps."""
 from __future__ import annotations
 
+import platform
 import sys
 import time
 from argparse import Namespace
@@ -28,7 +29,7 @@ if sys.version_info < (3, 14):
 
 from career_archive import CAREER_ARCHIVE_OUTPUT_FOLDER, write_career_archive_snapshot
 from career_log import CareerLogManager
-from cli_config import ConfigError
+from cli_config import ConfigError, log_file_path
 from cli_config import parse_args as _parse_args
 from extractors.cards import extract_card_data, extract_support_cards, resolve_card_data, resolve_support_cards
 from extractors.career import career_snapshot_output_key, extract_career_snapshot, resolve_career_snapshot_data
@@ -50,7 +51,7 @@ from extractors.trophies import TrophyDataOutput, extract_trophy_data, resolve_t
 from gacha_archive import gacha_output_key, write_gacha_archive
 from il2cpp_runtime import LiveRuntimeIncompleteError, RuntimeSetup, build_resolver, setup_memory
 from il2cpp_utils import Il2CppResolutionManager
-from logger import configure_logging, logger
+from logger import close_log_file, configure_logging, logger
 from memory import LiveMemoryReader, LiveTargetNotReadyError, MemoryReader, ProcessMemory, TransientMemoryReadError
 from schema_validation import RuntimeValidatableIl2CppClassManager, TransientRuntimeValidationError
 from singleton_roots import (ExtractionContext, ResolvedSingletonRoots, SingletonGenericIndex,
@@ -556,10 +557,15 @@ def main() -> None:
             _wait_for_exit()
         raise SystemExit(2) from None
 
-    configure_logging(args.verbose)
+    log_file = configure_logging(args.verbose, log_file_path())
     t_start = time.perf_counter()
 
     logger.info("umadump %s", CURRENT_VERSION)
+    if log_file is not None:
+        logger.info("Debug log: %s", log_file)
+    logger.debug("Python %s on %s; rerun mode %s, poll interval %ss; working folder %s, output folder %s",
+                 platform.python_version(), platform.platform(), args.rerun_mode, args.poll_interval, Path.cwd(),
+                 args.output_dir or "the working folder")
     if not args.no_update_check:
         notify_if_update_available(CURRENT_VERSION)
 
@@ -590,3 +596,5 @@ if __name__ == "__main__":
         if sys.stdin.isatty():
             _wait_for_exit()
         raise SystemExit(1)
+    finally:
+        close_log_file()

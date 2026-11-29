@@ -30,6 +30,10 @@ def _config_path() -> Path:
     return Path(entry).resolve().with_name("config.json")
 
 
+def log_file_path() -> Path:
+    return _config_path().with_name("umadump.log")
+
+
 def _read_config(path: Path) -> dict[str, object]:
     try:
         # Accept an optional editor-added BOM; write plain UTF-8.

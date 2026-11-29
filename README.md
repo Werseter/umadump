@@ -301,6 +301,11 @@ The destination is created when an export is written; existing exports are not m
 Updates add missing settings without changing saved values or the
 `generated_with` version recorded when the file was created.
 
+### Log file
+
+umadump now also writes `umadump.log`, with timestamps and the debug details.
+Attach it when you report a problem.
+
 ---
 
 ## Versioning & update notifications
