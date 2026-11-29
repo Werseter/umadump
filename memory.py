@@ -11,6 +11,7 @@ Contains:
 """
 from __future__ import annotations
 
+import errno
 import os
 import re
 import struct
@@ -582,6 +583,7 @@ class MemoryRegion:
     end: int
     perms: str
     pathname: str
+    offset: int = 0
 
     @property
     def size(self) -> int:
@@ -1081,6 +1083,11 @@ class LinuxProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
         process_name = process_name[:15]
         self._process_name = process_name
         self._pid = self._find_pid_by_name(process_name)
+        # The start time distinguishes this process from a later one reusing its PID.
+        try:
+            self._start_ticks = _linux_process_stat(self._pid)[1]
+        except (FileNotFoundError, ProcessLookupError, ValueError, IndexError) as error:
+            raise ProcessLookupError(f"Target process {self._pid} exited during selection") from error
 
         self._cache = _ReadCache()
 
@@ -1111,7 +1118,12 @@ class LinuxProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
         self._cache.clear()
 
     def is_alive(self) -> bool:
-        return Path(f"/proc/{self._pid}").exists()
+        """Whether the attached process still runs; zombies and a reused PID count as exited."""
+        try:
+            state, start_ticks = _linux_process_stat(self._pid)
+        except (FileNotFoundError, ProcessLookupError, ValueError, IndexError):
+            return False
+        return state not in _LINUX_EXITED_STATES and start_ticks == self._start_ticks
 
     def exe_path(self) -> str:
         module_path = self._mapped_module_path(TARGET_MODULE)
@@ -1129,17 +1141,44 @@ class LinuxProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
         return str(exe_path)
 
     def module_info(self, module_name: str) -> tuple[int, int]:
-        module_name = module_name.lower()
+        """Return the image base and SizeOfImage from its mapped PE header, as the Windows loader reports them.
 
-        regions = [r for r in self._iter_maps() if r.pathname and os.path.basename(r.pathname).lower() == module_name]
+        Wine can map another view of the same file far from the image, so the extent of every
+        mapping named after the module is not the image span.
+        """
+        name = module_name.lower()
+        try:
+            headers = [r.start for r in self._iter_maps()
+                       if r.offset == 0 and r.readable and os.path.basename(r.pathname).lower() == name]
+        except (FileNotFoundError, ProcessLookupError) as error:
+            raise LiveTargetNotReadyError(f"PID {self._pid} exited while its mappings were read") from error
+        if not headers:
+            raise LiveTargetNotReadyError(f"Module not found: {name}")
+        if (size := self._pe_image_size(base := min(headers))) is None:
+            raise LiveTargetNotReadyError(f"{module_name} PE header is not readable yet")
+        return base, size
 
-        if not regions:
-            raise LiveTargetNotReadyError(f"Module not found: {module_name}")
-
-        base = min(r.start for r in regions)
-        end = max(r.end for r in regions)
-
-        return base, end - base
+    def _pe_image_size(self, base: int) -> Optional[int]:
+        """Read SizeOfImage from a mapped PE32+ header, or None when the view is not one."""
+        try:
+            dos = self._read_remote(base, 0x40)
+            if len(dos) < 0x40 or dos[:2] != b"MZ":
+                return None
+            pe_offset, = struct.unpack_from("<I", dos, 0x3C)
+            if not 0x40 <= pe_offset <= 0x1000:
+                return None
+            # Signature (4) and COFF file header (20), then the optional header through SizeOfImage (+56).
+            header = self._read_remote(base + pe_offset, 24 + 60)
+        except TransientMemoryReadError:
+            return None
+        if len(header) < 24 + 60 or header[:4] != b"PE\0\0":
+            return None
+        magic, = struct.unpack_from("<H", header, 24)
+        size_of_image: int
+        size_of_image, = struct.unpack_from("<I", header, 24 + 56)
+        if magic != 0x20B or size_of_image < 0x1000:
+            return None
+        return size_of_image
 
     def _mapped_module_path(self, module_name: str) -> Path:
         module_name = module_name.lower()
@@ -1194,6 +1233,9 @@ class LinuxProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
 
         if nread < 0:
             err = get_errno()
+            if err in (errno.EPERM, errno.EACCES):
+                # Access is denied for the whole process, not this address, so retrying cannot help.
+                raise PermissionError(_LINUX_ACCESS_DENIED)
 
             raise TransientMemoryReadError(
                     f"process_vm_readv("
@@ -1242,7 +1284,11 @@ class LinuxProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
             yield ScanRegion(start=seg_start, end=seg_end, read=self.read)
 
     def _iter_maps(self) -> Iterator[MemoryRegion]:
-        with open(f"/proc/{self._pid}/maps") as f:
+        try:
+            maps = open(f"/proc/{self._pid}/maps")
+        except PermissionError as error:
+            raise PermissionError(_LINUX_ACCESS_DENIED) from error
+        with maps as f:
             for line in f:
                 parts = line.rstrip().split(maxsplit=5)
 
@@ -1251,7 +1297,8 @@ class LinuxProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
                 pathname = (parts[5] if len(parts) >= 6 else "")
                 start_s, end_s = addr_range.split("-")
 
-                yield MemoryRegion(start=int(start_s, 16), end=int(end_s, 16), perms=perms, pathname=pathname)
+                yield MemoryRegion(start=int(start_s, 16), end=int(end_s, 16), perms=perms, pathname=pathname,
+                                   offset=int(parts[2], 16))
 
     def _region_containing(self, address: int) -> MemoryRegion | None:
         for region in self._iter_maps():
@@ -1279,23 +1326,60 @@ class LinuxProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
 
     @staticmethod
     def _find_pid_by_name(process_name: str) -> int:
+        """Select a running process by name, preferring one with the game module mapped, as on Windows.
+
+        Denied access to a matching process is reported rather than treated as absence.
+        """
         process_name = process_name.lower()
+        pids: list[int] = []
 
-        for pid in os.listdir("/proc"):
-            if not pid.isdigit():
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
                 continue
-
             try:
-                with open(f"/proc/{pid}/comm") as f:
+                with open(f"/proc/{entry}/comm") as f:
                     name = f.read().strip().lower()
-
-                if name == process_name:
-                    return int(pid)
-
             except OSError:
+                continue  # An unrelated process may be inaccessible.
+            if name != process_name:
                 continue
+            try:
+                if _linux_process_stat(int(entry))[0] not in _LINUX_EXITED_STATES:
+                    pids.append(int(entry))
+            except (FileNotFoundError, ProcessLookupError, ValueError, IndexError):
+                continue  # It exited after its name was read.
 
-        raise ProcessLookupError(f"Target process not found: {process_name}")
+        if not pids:
+            raise ProcessLookupError(f"Target process not found: {process_name}")
+        if len(pids) > 1:
+            # A launcher or helper can share the game's name; bootstrap diagnoses whichever is chosen.
+            suffix = "/" + TARGET_MODULE.lower()
+            for pid in pids:
+                try:
+                    with open(f"/proc/{pid}/maps") as f:
+                        if any(line.rstrip().lower().endswith(suffix) for line in f):
+                            return pid
+                except OSError:
+                    continue  # It exited, or its mappings are hidden.
+        return pids[0]
+
+
+# Zombie and dead tasks (x on older kernels) have no address space left to read.
+_LINUX_EXITED_STATES = frozenset("ZXx")
+
+_LINUX_ACCESS_DENIED = ("Linux did not let umadump read the game's memory. Run umadump as the same user as the "
+                        "game, outside sandboxed apps such as Flatpak.")
+
+
+def _linux_process_stat(pid: int) -> tuple[str, int]:
+    """Return a process's state letter and start time (clock ticks after boot) from /proc/<pid>/stat."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            # The command name may contain spaces or parentheses; fields resume after the last ')'.
+            fields = f.read().rsplit(")", 1)[1].split()
+    except PermissionError as error:
+        raise PermissionError(_LINUX_ACCESS_DENIED) from error
+    return fields[0], int(fields[19])
 
 
 ProcessMemory = WindowsProcessMemory if os.name == "nt" else LinuxProcessMemory
