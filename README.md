@@ -241,8 +241,8 @@ layout. Supply a matching file with `--metadata-path` if discovery fails.
 
 ## Usage
 
-Grab latest release and just start it up - it'll run once and ask you if you want to rerun or enable a background
-monitoring daemon.
+Grab the latest release and start it. It waits for the game, saves data while you play, and keeps waiting for the
+next launch until you press Ctrl+C.
 
 Or you can use provided utility flags and minidump development modes. When running from source, no packages are
 needed, albeit 3.14+ Python version is required. For Minidump driven development, install optional `minidump` package.
@@ -279,11 +279,10 @@ On first run, umadump creates `config.json` next to the executable (or next to
 `main.py` when running from source). The file's `_help` section explains each
 setting and its allowed values.
 
-New configurations set `live.rerun_mode` to `"prompt"` to choose after each pass.
-Set it to `"watch"` to wait for the game and keep running between game sessions,
-`"daemon"` to stop once the game exits, or `"once"` for a single pass. Watch and
-daemon modes wait for the game to load, so Steam launch options can start daemon
-mode together with the game. Prompt and once need the game running.
+New configurations set `live.rerun_mode` to `"watch"`. Set it to `"daemon"` to stop
+once the game exits, `"prompt"` to choose after each pass, or `"once"` for a single
+pass. Watch and daemon modes wait for the game to load, so Steam launch options can
+start daemon mode together with the game. Prompt and once need the game running.
 
 The `minidump` section applies only when you pass `--minidump PATH`. Minidumps
 still run once, and the dump path is never saved. CLI options override saved
