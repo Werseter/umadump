@@ -11,8 +11,8 @@ from game_structs.temp_data import TempDataObject, TempDataSingletonStaticFields
 from game_structs.ui import (DialogManagerObject, DialogManagerSingletonStaticFields, SceneManagerObject,
                              SceneManagerSingletonStaticFields)
 from game_structs.work_data_manager import WorkDataManagerObject, WorkDataManagerSingletonStaticFields
-from il2cpp_structs import (RuntimeIl2CppClass, RuntimeIl2CppGenericClass, RuntimeIl2CppGenericInst,
-                            RuntimeIl2CppMetadataRegistration, RuntimeIl2CppType)
+from il2cpp_structs import (RuntimeIl2CppGenericClass, RuntimeIl2CppGenericInst, RuntimeIl2CppMetadataRegistration,
+                            RuntimeIl2CppType)
 from il2cpp_utils import Il2CppResolutionManager
 from logger import logger
 from schema_validation import RuntimeValidatableIl2CppClassManager, TransientRuntimeValidationError
@@ -36,13 +36,7 @@ def _collect_generic_classes(meta_reg: RuntimeIl2CppMetadataRegistration) -> Gen
     return GenericClassCollection(ptrs=gc_ptrs, by_addr=gc_by_addr)
 
 
-@dataclass(frozen=True)
-class SingletonGenericClassMatch:
-    seq: int
-    class_ptr: C_Ptr[RuntimeIl2CppClass]
-
-
-type SingletonGenericIndex = dict[tuple[int, int], SingletonGenericClassMatch]
+type SingletonGenericIndex = dict[tuple[int, int], list[C_Ptr[RuntimeIl2CppGenericClass]]]
 type SingletonStaticFields = (WorkDataManagerSingletonStaticFields | RaceManagerSingletonStaticFields
                               | SingleModeChangeViewManagerSingletonStaticFields | TempDataSingletonStaticFields
                               | DialogManagerSingletonStaticFields | SceneManagerSingletonStaticFields)
@@ -137,7 +131,7 @@ SINGLETON_SPEC_REGISTRY: dict[str, RegisteredSingletonSpec] = {
 
 def build_singleton_generic_index(meta_reg: RuntimeIl2CppMetadataRegistration) \
         -> SingletonGenericIndex:
-    """Build ``(generic-definition-type-ptr, arg0-type-ptr) -> matched class`` index."""
+    """Index single-argument generic entries by definition and argument, in registration order."""
     generic_classes = _collect_generic_classes(meta_reg)
 
     gc_by_seq: dict[int, RuntimeIl2CppGenericClass] = {}
@@ -157,7 +151,7 @@ def build_singleton_generic_index(meta_reg: RuntimeIl2CppMetadataRegistration) \
     argv0_ptr_addrs: list[int] = []
     argv0_index_by_inst_addr: dict[int, int] = {}
     for inst_addr, inst in inst_by_addr.items():
-        if inst.type_argc < 1 or not inst.type_argv:
+        if inst.type_argc != 1 or not inst.type_argv:
             continue
         argv0_index_by_inst_addr[inst_addr] = len(argv0_ptr_addrs)
         argv0_ptr_addrs.append(inst.type_argv.address)
@@ -171,15 +165,9 @@ def build_singleton_generic_index(meta_reg: RuntimeIl2CppMetadataRegistration) \
     by_key: SingletonGenericIndex = {}
     for seq, gc in gc_by_seq.items():
         arg0_type_ptr = argv0_type_ptr_by_inst_addr.get(gc.context.class_inst.address)
-        if arg0_type_ptr is None or not gc.cached_class or not gc.type:
+        if not arg0_type_ptr or not gc.type:
             continue
-        generic_type_addr = gc.type.address
-        if generic_type_addr is None:
-            continue
-        if not isinstance(generic_type_addr, int) or not isinstance(arg0_type_ptr, int):
-            continue
-        key = (generic_type_addr, arg0_type_ptr)
-        by_key.setdefault(key, SingletonGenericClassMatch(seq=seq, class_ptr=gc.cached_class))
+        by_key.setdefault((gc.type.address, arg0_type_ptr), []).append(generic_classes.ptrs[seq])
     return by_key
 
 
@@ -242,16 +230,17 @@ def resolve_singleton_static_fields[TStaticFields: SingletonStaticFields, TSingl
     target_type_ptr = resolver.require_runtime_type_ptr_for_typedef(target_typedef)
     resolver.require_static_field_local_index(singleton_typedef, "_instance")
 
-    matched = singleton_index.get((singleton_type_ptr, target_type_ptr))
-    if matched is None:
+    matches = singleton_index.get((singleton_type_ptr, target_type_ptr))
+    if not matches:
         type_string = f"{spec.singleton_namespace}::{spec.singleton_class}[{spec.namespace}{spec.target_type}]"
         logger.warning("No %s instantiation found", type_string)
         return None
 
-    static_fields_ptr = matched.class_ptr.contents.static_fields_as(spec.static_fields_type)
-    if not static_fields_ptr:
-        return None
-    return static_fields_ptr
+    # IL2CPP may populate cached_class after the index is built. Once resolved, the anchor is reused.
+    for generic_class in matches:
+        if class_ptr := generic_class.contents.cached_class:
+            return class_ptr.contents.static_fields_as(spec.static_fields_type) or None
+    return None
 
 
 @dataclass
