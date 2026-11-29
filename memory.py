@@ -19,7 +19,7 @@ from bisect import bisect_right
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from ctypes import (Array, POINTER as _POINTER, addressof, byref as _byref, c_char, c_int, c_long, c_size_t, c_ssize_t,
                     c_ulong, c_void_p, create_string_buffer, create_unicode_buffer, sizeof)
-from ctypes.wintypes import BOOL, DWORD, HANDLE, HMODULE, INT, LPWSTR, WCHAR
+from ctypes.wintypes import BOOL, DWORD, FILETIME, HANDLE, HMODULE, INT, LPWSTR, WCHAR
 from dataclasses import dataclass, field
 from mmap import PAGESIZE
 from pathlib import Path
@@ -645,6 +645,10 @@ class _Kernel32Api:
         self._get_exit_code_process = WINFUNCTYPE(
                 BOOL, HANDLE, POINTER[DWORD], use_last_error=True
         )(("GetExitCodeProcess", dll))
+        self._get_process_times = WINFUNCTYPE(
+                BOOL, HANDLE, POINTER[FILETIME], POINTER[FILETIME], POINTER[FILETIME], POINTER[FILETIME],
+                use_last_error=True
+        )(("GetProcessTimes", dll))
         self._close_handle = WINFUNCTYPE(BOOL, HANDLE, use_last_error=True)(("CloseHandle", dll))
 
     def OpenProcess(self, dwDesiredAccess: int, bInheritHandle: bool, dwProcessId: int) -> HANDLE:
@@ -686,6 +690,12 @@ class _Kernel32Api:
         return type_cast(
                 BOOL,
                 self._get_exit_code_process(hProcess, lpExitCode))
+
+    def process_creation_time(self, handle: HANDLE) -> int:
+        created, exited, kernel, user = FILETIME(), FILETIME(), FILETIME(), FILETIME()
+        if not self._get_process_times(handle, byref(created), byref(exited), byref(kernel), byref(user)):
+            raise WinError(get_last_error())
+        return (created.dwHighDateTime << 32) | created.dwLowDateTime
 
     def CloseHandle(self, hObject: HANDLE) -> BOOL:
         return type_cast(
@@ -861,6 +871,16 @@ class WindowsProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
 
     def clear_cache(self) -> None:
         self._cache.clear()
+
+    @property
+    def process_identity(self) -> tuple[int, int]:
+        # Attach retries open a new handle; the numeric PID can be reused in between.
+        try:
+            return self._pid, _kernel32.process_creation_time(self._process)
+        except PermissionError:
+            raise
+        except OSError as error:
+            raise LiveTargetNotReadyError(f"GetProcessTimes failed for PID {self._pid}: {error}") from error
 
     def is_alive(self) -> bool:
         if not self._process:
@@ -1116,6 +1136,10 @@ class LinuxProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
 
     def clear_cache(self) -> None:
         self._cache.clear()
+
+    @property
+    def process_identity(self) -> tuple[int, int]:
+        return self._pid, self._start_ticks
 
     def is_alive(self) -> bool:
         """Whether the attached process still runs; zombies and a reused PID count as exited."""
@@ -1383,3 +1407,5 @@ def _linux_process_stat(pid: int) -> tuple[str, int]:
 
 
 ProcessMemory = WindowsProcessMemory if os.name == "nt" else LinuxProcessMemory
+type LiveMemoryReader = WindowsProcessMemory | LinuxProcessMemory
+"""Either live backend: one attached to a running process, unlike a minidump."""

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 import time
 from argparse import Namespace
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from pathlib import Path
 from typing import Any, Callable, Generic, Optional, TypeVar
@@ -48,10 +48,10 @@ from extractors.team_stadium import extract_team_stadium_replay, resolve_team_st
 from extractors.trained_chara import extract_trained_chara_data, resolve_trained_chara_data
 from extractors.trophies import TrophyDataOutput, extract_trophy_data, resolve_trophy_data, trophy_data_output_key
 from gacha_archive import gacha_output_key, write_gacha_archive
-from il2cpp_runtime import RuntimeSetup, build_resolver, setup_memory
+from il2cpp_runtime import LiveRuntimeIncompleteError, RuntimeSetup, build_resolver, setup_memory
 from il2cpp_utils import Il2CppResolutionManager
 from logger import configure_logging, logger
-from memory import LiveTargetNotReadyError, MemoryReader, ProcessMemory, TransientMemoryReadError
+from memory import LiveMemoryReader, LiveTargetNotReadyError, MemoryReader, ProcessMemory, TransientMemoryReadError
 from schema_validation import RuntimeValidatableIl2CppClassManager, TransientRuntimeValidationError
 from singleton_roots import (ExtractionContext, ResolvedSingletonRoots, SingletonGenericIndex,
                              build_singleton_generic_index, refresh_live_singleton_roots, refresh_singleton_roots)
@@ -277,6 +277,12 @@ def _run_live_reload_loop(
 LIVE_PASS_FAILURE_LIMIT = 3
 """Consecutive passes that may fail on transient reads before the attached session counts as lost."""
 
+LIVE_BOOTSTRAP_GRACE_SECONDS = 15.0
+"""How long missing runtime structures in one game process count as startup rather than unsupported."""
+
+WATCH_PARKED_RETRY_SECONDS = 30.0
+"""How often a process whose bootstrap kept failing after the grace period is retried."""
+
 
 class LiveSessionLostError(RuntimeError):
     """Consecutive passes could not read the attached game although it still appears to run."""
@@ -324,11 +330,12 @@ def _run_live_daemon_loop(
     return True
 
 
-def _prepare_run_pass(setup: RuntimeSetup, args: Namespace, *,
-                      wait_for_runtime: bool = False) -> Callable[[ExtractionRunState], float] | None:
+def _prepare_run_pass(setup: RuntimeSetup, args: Namespace, *, wait_for_runtime: bool = False,
+                      allow_metadata_fallback: bool = True) -> Callable[[ExtractionRunState], float] | None:
     """Bootstrap an attached process, returning no extraction pass for validation-only runs."""
     try:
-        resolver = build_resolver(setup.mem, setup.metadata_path, wait_for_runtime=wait_for_runtime)
+        resolver = build_resolver(setup.mem, setup.metadata_path, wait_for_runtime=wait_for_runtime,
+                                  allow_metadata_fallback=allow_metadata_fallback)
     finally:
         setup.mem.clear_cache()
 
@@ -376,27 +383,91 @@ class _Attempt(Enum):
     DONE = auto()  # the session finished: user stop or validate-only
 
 
-def _open_game() -> MemoryReader | _Attempt:
+@dataclass
+class _AttachTarget:
+    """Startup progress of one game process across attach polls."""
+
+    identity: tuple[int, int]
+    first_seen: float = field(default_factory=lambda: time.monotonic())
+    last_reason: Optional[str] = None
+    reported: bool = False  # a process still not ready after the grace was reported
+    parked_at: Optional[float] = None  # bootstrap kept failing after the grace; retry at the slow cadence
+
+    @property
+    def startup_elapsed(self) -> float:
+        return time.monotonic() - self.first_seen
+
+    @property
+    def grace_expired(self) -> bool:
+        return self.startup_elapsed >= LIVE_BOOTSTRAP_GRACE_SECONDS
+
+    @property
+    def parked(self) -> bool:
+        return self.parked_at is not None and time.monotonic() - self.parked_at < WATCH_PARKED_RETRY_SECONDS
+
+    def describe(self) -> str:
+        return f"game PID {self.identity[0]}"
+
+
+@dataclass
+class _AttachState:
+    """The game process being attached to, kept across polls until it exits."""
+
+    target: Optional[_AttachTarget] = None
+
+    def target_for(self, identity: tuple[int, int]) -> _AttachTarget:
+        if self.target is None or self.target.identity != identity:
+            self.target = _AttachTarget(identity)
+        return self.target
+
+    def note_not_ready(self, target: _AttachTarget, error: Exception) -> None:
+        """Log a not-ready bootstrap quietly during the grace period, then report it once.
+
+        A runtime structure still missing after the grace may mean an unsupported build, so that
+        process is only retried at the slow cadence from then on.
+        """
+        reason = str(error)
+        if reason != target.last_reason:
+            logger.debug("Watch mode: %s", reason)
+            target.last_reason = reason
+        if not target.grace_expired:
+            return
+        if isinstance(error, LiveRuntimeIncompleteError):
+            if target.parked_at is None:
+                logger.error("Watch mode: %s after %.0fs; this game build may be unsupported. Retrying %s every "
+                             "%.0fs until it exits", reason, target.startup_elapsed, target.describe(),
+                             WATCH_PARKED_RETRY_SECONDS)
+            target.parked_at = time.monotonic()
+        elif not target.reported:
+            logger.warning("Watch mode: %s is still not ready after %.0fs: %s",
+                           target.describe(), target.startup_elapsed, reason)
+            target.reported = True
+
+
+def _open_game(attach: _AttachState) -> LiveMemoryReader | _Attempt:
     """Open the game process, or say why polling continues."""
     try:
         return ProcessMemory()
     except ProcessLookupError:
+        attach.target = None
         return _Attempt.ABSENT
     except LiveTargetNotReadyError as error:
         logger.debug("Watch mode: %s", error)
         return _Attempt.WAITING
 
 
-def _bootstrap(setup: RuntimeSetup, args: Namespace) -> Callable[[ExtractionRunState], float] | _Attempt:
+def _bootstrap(setup: RuntimeSetup, args: Namespace, attach: _AttachState,
+               target: _AttachTarget) -> Callable[[ExtractionRunState], float] | _Attempt:
     """Bootstrap the opened game into an extraction pass, or say why polling continues."""
     RuntimeValidatableIl2CppClassManager.reset_runtime_handles()
     CareerLogManager.reset_session()
     try:
-        # The protected image unpacks while starting; keep retrying in-memory discovery.
-        run_pass = _prepare_run_pass(setup, args, wait_for_runtime=True)
+        # The protected image unpacks while starting; keep retrying in-memory discovery first.
+        run_pass = _prepare_run_pass(setup, args, wait_for_runtime=True, allow_metadata_fallback=target.grace_expired)
     except (LiveTargetNotReadyError, TransientMemoryReadError, TransientRuntimeValidationError) as error:
         # Startup and teardown both leave runtime memory partly mapped while the process runs.
-        logger.debug("Watch mode: %s", error)
+        if setup.mem.is_alive():
+            attach.note_not_ready(target, error)
         return _Attempt.WAITING
     except (OSError, RuntimeError, ValueError):
         if not setup.mem.is_alive():
@@ -405,40 +476,54 @@ def _bootstrap(setup: RuntimeSetup, args: Namespace) -> Callable[[ExtractionRunS
     return _Attempt.DONE if run_pass is None else run_pass  # validate-only runs end with the bootstrap
 
 
-def _run_attached(setup: RuntimeSetup, run_pass: Callable[[ExtractionRunState], float], args: Namespace) -> _Attempt:
+def _run_attached(setup: RuntimeSetup, run_pass: Callable[[ExtractionRunState], float], args: Namespace,
+                  attach: _AttachState, target: _AttachTarget) -> _Attempt:
     """Run daemon passes until the game exits, the user stops or the session is lost."""
     try:
         exited = _run_live_daemon_loop(setup.mem, run_pass, args.poll_interval)
     except LiveSessionLostError as error:
-        logger.warning("Watch mode: %s; reattaching to the game", error)
+        # Dropping the target makes the next poll a fresh bootstrap with its own startup grace.
+        logger.warning("Watch mode: %s; reattaching to %s", error, target.describe())
+        attach.target = None
         return _Attempt.WAITING
     except (TransientMemoryReadError, TransientRuntimeValidationError):
         # The target can exit between the daemon's liveness check and its root refresh.
         if setup.mem.is_alive():
             raise
         exited = True
-    return _Attempt.EXITED if exited else _Attempt.DONE
+    if not exited:
+        return _Attempt.DONE
+    attach.target = None
+    return _Attempt.EXITED
 
 
-def _run_live_attempt(args: Namespace) -> _Attempt:
+def _run_live_attempt(args: Namespace, attach: _AttachState) -> _Attempt:
     """Try to attach to the game and run one daemon session; every failure to attach is polled again."""
-    mem = _open_game()
+    mem = _open_game(attach)
     if isinstance(mem, _Attempt):
         return mem
     with mem:
+        try:
+            target = attach.target_for(mem.process_identity)
+        except LiveTargetNotReadyError as error:  # the process identity could not be read
+            logger.debug("Watch mode: %s", error)
+            return _Attempt.WAITING
+        if target.parked:
+            return _Attempt.WAITING
         setup = RuntimeSetup(mem, Path(args.metadata_path) if args.metadata_path else None)
-        run_pass = _bootstrap(setup, args)
+        run_pass = _bootstrap(setup, args, attach, target)
         if isinstance(run_pass, _Attempt):
             return run_pass
-        return _run_attached(setup, run_pass, args)
+        return _run_attached(setup, run_pass, args, attach, target)
 
 
 def _run_live_watch_loop(args: Namespace) -> None:
     """Attach whenever the game runs and wait for the next launch after it exits."""
     poll_interval = max(0.1, float(args.poll_interval))
     logger.info("Watch mode started; waiting for the game (polling every %.2fs)", poll_interval)
+    attach = _AttachState()
     try:
-        while (outcome := _run_live_attempt(args)) is not _Attempt.DONE:
+        while (outcome := _run_live_attempt(args, attach)) is not _Attempt.DONE:
             if outcome is _Attempt.EXITED:
                 logger.info("Watch mode: waiting for the game to reopen")
             time.sleep(poll_interval)

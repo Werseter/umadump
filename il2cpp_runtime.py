@@ -47,11 +47,11 @@ def setup_memory(minidump: Optional[str], metadata_path: Optional[str]) -> Runti
 
 
 def build_resolver(mem: MemoryReader, metadata_path: Optional[Path] = None, *,
-                   wait_for_runtime: bool = False) -> Il2CppResolutionManager:
+                   wait_for_runtime: bool = False, allow_metadata_fallback: bool = True) -> Il2CppResolutionManager:
     """Discover the metadata or use an explicit file, falling back to the default location if available.
 
     With ``wait_for_runtime``, structures that are not found yet raise ``LiveRuntimeIncompleteError``
-    so a watcher can retry, and the installed-file fallback is not used.
+    so a watcher can retry; ``allow_metadata_fallback=False`` defers the installed-file fallback too.
     """
 
     base, size = mem.module_info(TARGET_MODULE)
@@ -69,14 +69,22 @@ def build_resolver(mem: MemoryReader, metadata_path: Optional[Path] = None, *,
             if wait_for_runtime and isinstance(error, MetadataNotInitializedError):
                 raise LiveTargetNotReadyError("IL2CPP metadata globals are not initialized; "
                                               "supply --metadata-path if this persists") from error
-            if wait_for_runtime:
+            if wait_for_runtime and not allow_metadata_fallback:
                 raise LiveRuntimeIncompleteError(f"In-memory metadata discovery failed: {error}") from error
             if not isinstance(mem, ProcessMemory):
                 raise
-            fallback_path = default_metadata_path_from_exe(mem.exe_path())
-            logger.warning("In-memory metadata discovery failed (%s); trying installed metadata file %s",
-                           error, fallback_path)
-            metadata = parse_minimal_metadata_from_file(fallback_path)
+            try:
+                fallback_path = default_metadata_path_from_exe(mem.exe_path())
+                logger.warning("In-memory metadata discovery failed (%s); trying installed metadata file %s",
+                               error, fallback_path)
+                metadata = parse_minimal_metadata_from_file(fallback_path)
+            except (OSError, ValueError, RuntimeError) as fallback_error:
+                if not wait_for_runtime:
+                    raise
+                # Discovery may still succeed once the game finishes unpacking, so let the caller retry.
+                raise LiveRuntimeIncompleteError(f"In-memory metadata discovery failed ({error}) and the "
+                                                 f"installed metadata file was unusable: {fallback_error}") \
+                    from fallback_error
             logger.info("Metadata source: installed file fallback (%s)", fallback_path)
         else:
             logger.info("Metadata source: in-memory discovery")
