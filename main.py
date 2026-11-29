@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import time
+from argparse import Namespace
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Generic, Optional, TypeVar
@@ -45,7 +46,7 @@ from extractors.team_stadium import extract_team_stadium_replay, resolve_team_st
 from extractors.trained_chara import extract_trained_chara_data, resolve_trained_chara_data
 from extractors.trophies import TrophyDataOutput, extract_trophy_data, resolve_trophy_data, trophy_data_output_key
 from gacha_archive import gacha_output_key, write_gacha_archive
-from il2cpp_runtime import build_resolver, setup_memory
+from il2cpp_runtime import RuntimeSetup, build_resolver, setup_memory
 from il2cpp_utils import Il2CppResolutionManager
 from logger import configure_logging, logger
 from memory import MemoryReader
@@ -213,10 +214,6 @@ def _dump_from_singleton_roots(
     return time.perf_counter() - t_start
 
 
-def _clear_memory_cache(mem: MemoryReader) -> None:
-    mem.clear_cache()
-
-
 def _run_extractor_pass(
         mem: MemoryReader,
         resolver: Il2CppResolutionManager,
@@ -224,12 +221,12 @@ def _run_extractor_pass(
         roots: ResolvedSingletonRoots,
         state: ExtractionRunState,
         extractors: ExtractorSelection) -> float:
-    _clear_memory_cache(mem)
+    mem.clear_cache()
     try:
         refresh_live_singleton_roots(resolver, singleton_index, roots)
         return _dump_from_singleton_roots(mem, roots, state, extractors)
     finally:
-        _clear_memory_cache(mem)
+        mem.clear_cache()
 
 
 # ---------------------------------------------------------------------------
@@ -290,6 +287,48 @@ def _run_live_daemon_loop(
     logger.info("Target process has exited; stopping daemon mode")
 
 
+def _prepare_run_pass(setup: RuntimeSetup, args: Namespace) -> Callable[[ExtractionRunState], float] | None:
+    """Bootstrap an attached process, returning no extraction pass for validation-only runs."""
+    try:
+        resolver = build_resolver(setup.mem, setup.metadata_path)
+    finally:
+        setup.mem.clear_cache()
+
+    if args.validate_only:
+        return None
+
+    extractors = tuple(extractor for extractor in EXTRACTORS if extractor.name in args.enabled_extractors)
+    if args.output_dir is not None:
+        output_dir = Path(args.output_dir)
+        extractors = tuple(extractor.with_output_dir(output_dir) for extractor in extractors)
+
+    try:
+        logger.info("Scanning %d generic class instantiations...", resolver.meta_reg.genericClassesCount)
+        singleton_index = build_singleton_generic_index(resolver.meta_reg)
+        roots = ResolvedSingletonRoots()
+        refresh_singleton_roots(resolver, singleton_index, roots)
+    finally:
+        setup.mem.clear_cache()
+
+    def run_pass(state: ExtractionRunState) -> float:
+        return _run_extractor_pass(setup.mem, resolver, singleton_index, roots, state, extractors)
+
+    return run_pass
+
+
+def _run_session(setup: RuntimeSetup, args: Namespace) -> None:
+    run_pass = _prepare_run_pass(setup, args)
+    if run_pass is None:
+        return
+    if args.rerun_mode == "daemon":
+        _run_live_daemon_loop(setup.mem, run_pass, args.poll_interval)
+    elif args.rerun_mode == "prompt":
+        _run_live_reload_loop(setup.mem, run_pass, args.poll_interval)
+    else:
+        elapsed = run_pass(ExtractionRunState())
+        logger.info("Extractor pass completed in %.2fs", elapsed)
+
+
 def main() -> None:
     extractor_names = tuple(extractor.name for extractor in EXTRACTORS)
     try:
@@ -310,42 +349,10 @@ def main() -> None:
     setup = setup_memory(args.minidump, args.metadata_path)
     with setup.mem:
         try:
-            try:
-                resolver = build_resolver(setup.mem, setup.metadata_path)
-            finally:
-                setup.mem.clear_cache()
-
-            if args.validate_only:
-                return
-
-            extractors = tuple(extractor for extractor in EXTRACTORS if extractor.name in args.enabled_extractors)
-            if args.output_dir is not None:
-                output_dir = Path(args.output_dir)
-                extractors = tuple(extractor.with_output_dir(output_dir) for extractor in extractors)
-
-            _clear_memory_cache(setup.mem)
-            try:
-                logger.info("Scanning %d generic class instantiations...", resolver.meta_reg.genericClassesCount)
-                singleton_index = build_singleton_generic_index(resolver.meta_reg)
-                roots = ResolvedSingletonRoots()
-                refresh_singleton_roots(resolver, singleton_index, roots)
-            finally:
-                _clear_memory_cache(setup.mem)
-
-            def run_pass(state: ExtractionRunState) -> float:
-                return _run_extractor_pass(setup.mem, resolver, singleton_index, roots, state, extractors)
-
-            rerun_mode = args.rerun_mode
-            if rerun_mode == "daemon":
-                _run_live_daemon_loop(setup.mem, run_pass, args.poll_interval)
-            elif rerun_mode == "prompt":
-                _run_live_reload_loop(setup.mem, run_pass, args.poll_interval)
-            else:
-                elapsed = run_pass(ExtractionRunState())
-                logger.info("Extractor pass completed in %.2fs", elapsed)
+            _run_session(setup, args)
         finally:
             logger.info("Total time: %.2fs", time.perf_counter() - t_start)
-    if args.minidump and sys.stdin.isatty():
+    if args.minidump and not args.validate_only and sys.stdin.isatty():
         _wait_for_exit()
 
 
