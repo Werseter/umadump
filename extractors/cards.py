@@ -10,7 +10,8 @@ from game_structs.collections import GenericDictionary
 from game_structs.work_data_manager import WorkDataManagerObject
 from json_encoders.cards import decode_card_data_dictionary, decode_support_card_dictionary
 from logger import logger
-from .common import ExtractorContext, ExtractorFingerprint, dictionary_fingerprint, first_object_fingerprint
+from .common import (ExtractorContext, ExtractorFingerprint, dictionary_fingerprint, first_object,
+                     first_object_fingerprint)
 
 
 def _item_cost_fingerprint(items: C_Ptr[WorkItemDataObject]) -> ExtractorFingerprint:
@@ -40,9 +41,17 @@ class SupportCardExtractionData:
             "support_cards",
             self.viewer_id,
             dictionary_fingerprint(self.entries),
-            first_object_fingerprint("first_entry", (entry.value for entry in self.entries)),
+            _first_support_card_probe(self.entries),
             _item_cost_fingerprint(self.item_data),
         )
+
+
+def _first_support_card_probe(entries: GenericDictionary[SupportCardDataDictionaryEntry]) -> ExtractorFingerprint:
+    """The first card and its derived values, which the game writes to the same object after building it."""
+    if (card := first_object(entry.value for entry in entries)) is None:
+        return "first_entry", 0
+    f = card.contents.fields
+    return "first_entry", card.address, f.level.value, f.maxLevel.value, f.bestTraining
 
 
 def resolve_support_card_extraction_data(wdm: WorkDataManagerObject) -> Optional[SupportCardExtractionData]:
@@ -62,8 +71,12 @@ def resolve_support_card_extraction_data(wdm: WorkDataManagerObject) -> Optional
     if not user or not (viewer_id := user.contents.fields.viewerId.value):
         return None
 
-    return SupportCardExtractionData(entries=dictionary_ptr.contents, viewer_id=viewer_id,
-                                     item_data=wdm.fields.itemData)
+    entries = dictionary_ptr.contents
+    # wait for fill from master
+    if (card := first_object(entry.value for entry in entries)) is not None and not card.contents.fields.maxLevel.value:
+        return None
+
+    return SupportCardExtractionData(entries=entries, viewer_id=viewer_id, item_data=wdm.fields.itemData)
 
 
 def resolve_support_cards(context: ExtractorContext) -> Optional[SupportCardExtractionData]:
