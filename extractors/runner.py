@@ -180,13 +180,15 @@ def prepare_extractor_runs(
 
 
 def run_extractor_runs(prepared_runs: tuple[PreparedExtractorRun, ...], state: Optional[ExtractionRunState]) -> None:
-    """Decode and persist every prepared run."""
-    for prepared in prepared_runs:
-        _run_extractor_run(prepared, state)
+    """Decode and validate every prepared run, then persist the results."""
+    decoded = [(prepared, result[0]) for prepared in prepared_runs
+               if (result := _decode_extractor_run(prepared)) is not None]
+    for prepared, payload in decoded:
+        _persist_extractor_run(prepared, payload, state)
 
 
-def _run_extractor_run(prepared: PreparedExtractorRun, state: Optional[ExtractionRunState]) -> None:
-    """Decode, validate, and persist one already-prepared extractor run."""
+def _decode_extractor_run(prepared: PreparedExtractorRun) -> tuple[Any] | None:
+    """Decode one prepared run and validate its source reads; None when it was skipped."""
     extractor = prepared.extractor
     try:
         logger.info("Running extractor: %s", extractor.name)
@@ -194,9 +196,7 @@ def _run_extractor_run(prepared: PreparedExtractorRun, state: Optional[Extractio
             payload = extractor.extract(prepared.extraction_data)
         if observation is not None:
             observation.validate()
-        _write_extractor_payload(extractor, payload)
-        if state is not None:
-            state.record(extractor.name, prepared.fingerprint)
+        return (payload,)
     except RuntimeTypeMetadataHandleMismatchError as exc:
         logger.warning("%s: type metadata mismatch; extraction skipped: %s", extractor.name, exc)
     except (TransientMemoryReadError, TransientRuntimeValidationError) as exc:
@@ -207,6 +207,19 @@ def _run_extractor_run(prepared: PreparedExtractorRun, state: Optional[Extractio
     finally:
         if prepared.observation is not None:
             prepared.observation.reads.clear()
+    return None
+
+
+def _persist_extractor_run(prepared: PreparedExtractorRun, payload: Any, state: Optional[ExtractionRunState]) -> None:
+    """Write a validated payload and remember its fingerprint once it is saved."""
+    extractor = prepared.extractor
+    try:
+        _write_extractor_payload(extractor, payload)
+    except Exception:
+        logger.exception("Error in extractor %s", extractor.name)
+        return
+    if state is not None:
+        state.record(extractor.name, prepared.fingerprint)
 
 
 def _skip_unchanged_extractor(
