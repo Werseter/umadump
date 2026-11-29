@@ -49,7 +49,8 @@ from gacha_archive import gacha_output_key, write_gacha_archive
 from il2cpp_runtime import RuntimeSetup, build_resolver, setup_memory
 from il2cpp_utils import Il2CppResolutionManager
 from logger import configure_logging, logger
-from memory import MemoryReader
+from memory import MemoryReader, TransientMemoryReadError
+from schema_validation import TransientRuntimeValidationError
 from singleton_roots import (ExtractionContext, ResolvedSingletonRoots, SingletonGenericIndex,
                              build_singleton_generic_index, refresh_live_singleton_roots, refresh_singleton_roots)
 from update_check import CURRENT_VERSION, notify_if_update_available
@@ -245,8 +246,16 @@ def _run_live_reload_loop(
             logger.info("Target process has exited; stopping live reload")
             return
 
-        elapsed = run_pass(state)
-        logger.info("Reload extractor pass %d completed in %.2fs", pass_num, elapsed)
+        try:
+            elapsed = run_pass(state)
+        except (TransientMemoryReadError, TransientRuntimeValidationError) as error:
+            # A scene change can unmap runtime memory for a moment; let the user rescan.
+            if not mem.is_alive():
+                logger.info("Target process has exited; stopping live reload")
+                return
+            logger.warning("Reload extractor pass %d was deferred: %s", pass_num, error)
+        else:
+            logger.info("Reload extractor pass %d completed in %.2fs", pass_num, elapsed)
 
         try:
             response = input("Press Enter to rescan, d then Enter for daemon mode, or q then Enter to exit: ")
@@ -263,19 +272,44 @@ def _run_live_reload_loop(
         pass_num += 1
 
 
+LIVE_PASS_FAILURE_LIMIT = 3
+"""Consecutive passes that may fail on transient reads before the attached session counts as lost."""
+
+
+class LiveSessionLostError(RuntimeError):
+    """Consecutive passes could not read the attached game although it still appears to run."""
+
+
 def _run_live_daemon_loop(
         mem: MemoryReader,
         run_pass: Callable[[ExtractionRunState], float],
         poll_interval: float,
         maybe_state: Optional[ExtractionRunState] = None) -> None:
-    """Run extractors repeatedly without prompting until the target exits."""
+    """Run extractors repeatedly without prompting until the target exits.
+
+    A pass whose root refresh hits a transient read is deferred. The game can unmap its runtime
+    while shutting down before the process ends, so only a sustained failure ends the session.
+    """
     state = maybe_state or ExtractionRunState()
     pass_num = 1
+    failures = 0
     poll_interval = max(0.1, float(poll_interval))
     logger.info("Daemon mode started; polling every %.2fs", poll_interval)
     while mem.is_alive():
-        elapsed = run_pass(state)
-        logger.debug("Daemon extractor pass %d completed in %.2fs", pass_num, elapsed)
+        try:
+            elapsed = run_pass(state)
+        except (TransientMemoryReadError, TransientRuntimeValidationError) as error:
+            if not mem.is_alive():
+                break
+            failures += 1
+            if failures >= LIVE_PASS_FAILURE_LIMIT:
+                raise LiveSessionLostError(
+                        f"{failures} consecutive extractor passes could not read the game: {error}") from error
+            logger.debug("Daemon extractor pass %d deferred (%d/%d): %s",
+                         pass_num, failures, LIVE_PASS_FAILURE_LIMIT, error)
+        else:
+            failures = 0
+            logger.debug("Daemon extractor pass %d completed in %.2fs", pass_num, elapsed)
 
         pass_num += 1
         try:
