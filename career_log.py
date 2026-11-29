@@ -240,6 +240,11 @@ class CareerLogManager:
     _states: dict[Path, CareerLogState] = {}
 
     @classmethod
+    def reset_session(cls) -> None:
+        """Forget process-local identities; the next observation resumes from the saved log."""
+        cls._states.clear()
+
+    @classmethod
     def write(cls, folder: Path, observation: CareerLogObservation) -> None:
         path = folder / "log.json"
         previous = cls._states.get(folder)

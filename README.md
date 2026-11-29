@@ -84,8 +84,8 @@ not part of that API payload. The event summary is derived exclusively from the
 full log artifact and retains headings, selections, stored choice effects and result
 effects without story dialogue.
 
-Start daemon mode before beginning a career and leave it running through
-finalization for the most complete record:
+Leave watch or daemon mode running from the start of a career through
+finalization for the most complete record.
 
 Archives are written to `career_data/<career identity>/`, with
 `single_mode_load_common` and the applicable scenario dataset in each snapshot.
@@ -135,7 +135,7 @@ file.
 
 ## Gacha history
 
-Leave daemon mode running while pulling to save the final results. Open the
+Leave watch or daemon mode running while pulling to save the final results. Open the
 Gacha History dialog to also save earlier pulls that are still available in-game.
 
 Reports are kept by account and banner, with a combined file for each account:
@@ -276,10 +276,13 @@ python main.py --no-update-check
 ### Save your preferences
 
 On first run, umadump creates `config.json` next to the executable (or next to
-`main.py` when running from source). To start in background monitoring mode by
-default, change `live.rerun_mode` from `"prompt"` to `"daemon"`. Set it to
-`"once"` to run once and exit. The file's `_help` section explains each setting
-and its allowed values.
+`main.py` when running from source). The file's `_help` section explains each
+setting and its allowed values.
+
+New configurations set `live.rerun_mode` to `"prompt"` to choose after each pass.
+Set it to `"watch"` to wait for the game and keep running between game sessions,
+`"daemon"` to monitor the game, or `"once"` for a single pass. Watch mode waits
+for the game to load; the others need it running.
 
 The `minidump` section applies only when you pass `--minidump PATH`. Minidumps
 still run once, and the dump path is never saved. CLI options override saved

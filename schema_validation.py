@@ -128,6 +128,12 @@ class RuntimeValidatableIl2CppClassManager:
     _subtype_match_cache: ClassVar[dict[tuple[int, int], bool]] = dict()
 
     @classmethod
+    def reset_runtime_handles(cls) -> None:
+        """Discard address-based validation state before attaching to a new process."""
+        cls._expected_type_metadata_handle_by_class.clear()
+        cls._subtype_match_cache.clear()
+
+    @classmethod
     def register_schema_validatable(cls, il2cpp_name: str, wrapper_cls: type[object]) -> None:
         """Register *wrapper_cls* for metadata field-layout cross-check only."""
         cls._registered_schema_classes[il2cpp_name] = wrapper_cls

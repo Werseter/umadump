@@ -6,6 +6,7 @@ import sys
 import time
 from argparse import Namespace
 from dataclasses import dataclass, replace
+from enum import Enum, auto
 from pathlib import Path
 from typing import Any, Callable, Generic, Optional, TypeVar
 
@@ -26,6 +27,7 @@ if sys.version_info < (3, 14):
     raise SystemExit(1)
 
 from career_archive import CAREER_ARCHIVE_OUTPUT_FOLDER, write_career_archive_snapshot
+from career_log import CareerLogManager
 from cli_config import ConfigError
 from cli_config import parse_args as _parse_args
 from extractors.cards import extract_card_data, extract_support_cards, resolve_card_data, resolve_support_cards
@@ -49,8 +51,8 @@ from gacha_archive import gacha_output_key, write_gacha_archive
 from il2cpp_runtime import RuntimeSetup, build_resolver, setup_memory
 from il2cpp_utils import Il2CppResolutionManager
 from logger import configure_logging, logger
-from memory import MemoryReader, TransientMemoryReadError
-from schema_validation import TransientRuntimeValidationError
+from memory import LiveTargetNotReadyError, MemoryReader, ProcessMemory, TransientMemoryReadError
+from schema_validation import RuntimeValidatableIl2CppClassManager, TransientRuntimeValidationError
 from singleton_roots import (ExtractionContext, ResolvedSingletonRoots, SingletonGenericIndex,
                              build_singleton_generic_index, refresh_live_singleton_roots, refresh_singleton_roots)
 from update_check import CURRENT_VERSION, notify_if_update_available
@@ -284,8 +286,8 @@ def _run_live_daemon_loop(
         mem: MemoryReader,
         run_pass: Callable[[ExtractionRunState], float],
         poll_interval: float,
-        maybe_state: Optional[ExtractionRunState] = None) -> None:
-    """Run extractors repeatedly without prompting until the target exits.
+        maybe_state: Optional[ExtractionRunState] = None) -> bool:
+    """Run extractors repeatedly; return whether the target exited rather than the user stopping.
 
     A pass whose root refresh hits a transient read is deferred. The game can unmap its runtime
     while shutting down before the process ends, so only a sustained failure ends the session.
@@ -316,15 +318,17 @@ def _run_live_daemon_loop(
             time.sleep(poll_interval)
         except KeyboardInterrupt:
             logger.info("Stopping daemon mode")
-            return
+            return False
 
     logger.info("Target process has exited; stopping daemon mode")
+    return True
 
 
-def _prepare_run_pass(setup: RuntimeSetup, args: Namespace) -> Callable[[ExtractionRunState], float] | None:
+def _prepare_run_pass(setup: RuntimeSetup, args: Namespace, *,
+                      wait_for_runtime: bool = False) -> Callable[[ExtractionRunState], float] | None:
     """Bootstrap an attached process, returning no extraction pass for validation-only runs."""
     try:
-        resolver = build_resolver(setup.mem, setup.metadata_path)
+        resolver = build_resolver(setup.mem, setup.metadata_path, wait_for_runtime=wait_for_runtime)
     finally:
         setup.mem.clear_cache()
 
@@ -363,6 +367,84 @@ def _run_session(setup: RuntimeSetup, args: Namespace) -> None:
         logger.info("Extractor pass completed in %.2fs", elapsed)
 
 
+class _Attempt(Enum):
+    """What one attach attempt left for the polling loop to do."""
+
+    ABSENT = auto()  # no game process: poll again
+    WAITING = auto()  # a game process cannot be read yet: poll again
+    EXITED = auto()  # the attached game exited
+    DONE = auto()  # the session finished: user stop or validate-only
+
+
+def _open_game() -> MemoryReader | _Attempt:
+    """Open the game process, or say why polling continues."""
+    try:
+        return ProcessMemory()
+    except ProcessLookupError:
+        return _Attempt.ABSENT
+    except LiveTargetNotReadyError as error:
+        logger.debug("Watch mode: %s", error)
+        return _Attempt.WAITING
+
+
+def _bootstrap(setup: RuntimeSetup, args: Namespace) -> Callable[[ExtractionRunState], float] | _Attempt:
+    """Bootstrap the opened game into an extraction pass, or say why polling continues."""
+    RuntimeValidatableIl2CppClassManager.reset_runtime_handles()
+    CareerLogManager.reset_session()
+    try:
+        # The protected image unpacks while starting; keep retrying in-memory discovery.
+        run_pass = _prepare_run_pass(setup, args, wait_for_runtime=True)
+    except (LiveTargetNotReadyError, TransientMemoryReadError, TransientRuntimeValidationError) as error:
+        # Startup and teardown both leave runtime memory partly mapped while the process runs.
+        logger.debug("Watch mode: %s", error)
+        return _Attempt.WAITING
+    except (OSError, RuntimeError, ValueError):
+        if not setup.mem.is_alive():
+            return _Attempt.WAITING
+        raise
+    return _Attempt.DONE if run_pass is None else run_pass  # validate-only runs end with the bootstrap
+
+
+def _run_attached(setup: RuntimeSetup, run_pass: Callable[[ExtractionRunState], float], args: Namespace) -> _Attempt:
+    """Run daemon passes until the game exits, the user stops or the session is lost."""
+    try:
+        exited = _run_live_daemon_loop(setup.mem, run_pass, args.poll_interval)
+    except LiveSessionLostError as error:
+        logger.warning("Watch mode: %s; reattaching to the game", error)
+        return _Attempt.WAITING
+    except (TransientMemoryReadError, TransientRuntimeValidationError):
+        # The target can exit between the daemon's liveness check and its root refresh.
+        if setup.mem.is_alive():
+            raise
+        exited = True
+    return _Attempt.EXITED if exited else _Attempt.DONE
+
+
+def _run_live_attempt(args: Namespace) -> _Attempt:
+    """Try to attach to the game and run one daemon session; every failure to attach is polled again."""
+    mem = _open_game()
+    if isinstance(mem, _Attempt):
+        return mem
+    with mem:
+        setup = RuntimeSetup(mem, Path(args.metadata_path) if args.metadata_path else None)
+        run_pass = _bootstrap(setup, args)
+        if isinstance(run_pass, _Attempt):
+            return run_pass
+        return _run_attached(setup, run_pass, args)
+
+
+def _run_live_watch_loop(args: Namespace) -> None:
+    """Attach whenever the game runs and wait for the next launch after it exits."""
+    poll_interval = max(0.1, float(args.poll_interval))
+    logger.info("Watch mode started; waiting for the game (polling every %.2fs)", poll_interval)
+    try:
+        while (outcome := _run_live_attempt(args)) is not _Attempt.DONE:
+            if outcome is _Attempt.EXITED:
+                logger.info("Watch mode: waiting for the game to reopen")
+            time.sleep(poll_interval)
+    except KeyboardInterrupt:
+        logger.info("Stopping watch mode")
+
 def main() -> None:
     extractor_names = tuple(extractor.name for extractor in EXTRACTORS)
     try:
@@ -379,6 +461,13 @@ def main() -> None:
     logger.info("umadump %s", CURRENT_VERSION)
     if not args.no_update_check:
         notify_if_update_available(CURRENT_VERSION)
+
+    if args.rerun_mode == "watch" and not args.validate_only:
+        try:
+            _run_live_watch_loop(args)
+        finally:
+            logger.info("Total time: %.2fs", time.perf_counter() - t_start)
+        return
 
     setup = setup_memory(args.minidump, args.metadata_path)
     with setup.mem:

@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 from update_check import CURRENT_VERSION, GITHUB_REPOSITORY
 
 _LIVE_ONLY = {"rerun_mode", "poll_interval"}
-_RERUN_MODES = ("once", "prompt", "daemon")
+_RERUN_MODES = ("once", "prompt", "daemon", "watch")
 
 
 class ConfigError(ValueError):
@@ -118,7 +118,7 @@ def _validate_settings(values: dict[str, object], mode: str) -> None:
         raise ValueError(f"rerun_mode must be one of: {', '.join(_RERUN_MODES)}")
 
     if mode == "minidump" and rerun != "once":
-        raise ValueError("--rerun-mode prompt/daemon requires live process mode")
+        raise ValueError("--minidump supports only --rerun-mode once mode")
 
     interval = values["poll_interval"]
     if (isinstance(interval, bool) or not isinstance(interval, (int, float))
@@ -172,8 +172,9 @@ def parse_args(argv: list[str] | None = None, *, extractor_names: tuple[str, ...
         parser.add_argument("--output-dir", help="Directory for exported files and archives"): None,
         parser.add_argument("--no-update-check", action="store_true",
                             help="Skip the startup GitHub release check"): False,
-        parser.add_argument("--rerun-mode", choices=_RERUN_MODES, help="Live rerun behavior"): "prompt",
-        parser.add_argument("--poll-interval", type=float, help="Seconds between daemon extraction passes"): 2.0,
+        parser.add_argument("--rerun-mode", choices=_RERUN_MODES,
+                            help="Live rerun behavior; watch waits for the game and reattaches after it exits"): "prompt",
+        parser.add_argument("--poll-interval", type=float, help="Seconds between polls in daemon or watch mode"): 2.0,
         parser.add_argument("--validate-only", action=argparse.BooleanOptionalAction,
                             help="Only validate registered classes and exit"): False,
         parser.add_argument("-v", "--verbose", action=argparse.BooleanOptionalAction,

@@ -7,7 +7,46 @@ import struct
 from typing import Optional
 
 from logger import logger
-from memory import MemoryReader, POINTER_SIZE
+from memory import LiveTargetNotReadyError, MemoryReader, POINTER_SIZE
+
+_PE_FILE_HEADER = struct.Struct("<4sHH12xH2x")
+_PE_SECTION_HEADER = struct.Struct("<8sIII16xI")
+_IMAGE_SCN_MEM_EXECUTE = 0x20000000
+
+
+def require_populated_code_sections(mem: MemoryReader, base: int, size: int) -> None:
+    """Defer watch while a sparse GameAssembly PE still has zero-filled code."""
+    # These builds map the code sections before their virtual tails are populated.
+    # Read only the PE headers and small probes, not the whole section. Unknown
+    # layouts go through normal discovery and retain its diagnostics.
+    if size < 64 or (dos := mem.read(base, 64))[:2] != b"MZ":
+        return
+    pe_offset, = struct.unpack_from("<I", dos, 0x3C)
+    if not 64 <= pe_offset <= size - _PE_FILE_HEADER.size:
+        return
+    signature, _, count, optional_size = _PE_FILE_HEADER.unpack(mem.read(base + pe_offset, _PE_FILE_HEADER.size))
+    section_offset = pe_offset + _PE_FILE_HEADER.size + optional_size
+    table_size = count * _PE_SECTION_HEADER.size
+    if signature != b"PE\0\0" or not 0 < count <= 96 or section_offset + table_size > size:
+        return
+
+    table = mem.read(base + section_offset, table_size)
+    for name, virtual_size, rva, raw_size, flags in _PE_SECTION_HEADER.iter_unpack(table):
+        if name.rstrip(b"\0") not in (b".text", b"il2cpp") or not flags & _IMAGE_SCN_MEM_EXECUTE:
+            continue
+        # A one-page file section with a large virtual tail is the layout that
+        # needs this check, not ordinary end-of-section alignment padding.
+        if not (0 < raw_size <= 0x1000 and virtual_size - raw_size >= 0x3000 and 0 < rva <= size - virtual_size):
+            continue
+        start = base + rva
+        if not any(mem.read(start + raw_size, 64)) and not any(mem.read(start + virtual_size // 2, 64)):
+            label = name.rstrip(b"\0").decode("ascii")
+            raise LiveTargetNotReadyError(f"GameAssembly {label} code section is still zero-filled")
+
+
+class MetadataNotInitializedError(ValueError):
+    """The metadata accessor exists, but its runtime globals are still null."""
+
 
 # GlobalMetadata::GetTypeDefinitionForIndex reads header.typeDefinitionsOffset
 # (v31: 0xA0) and adds the metadata base. Only RIP displacements vary:
@@ -47,10 +86,12 @@ class Il2CppMetadataResolver:
                     continue
                 data, header = (self.mem.read_pointer(slot) for slot in slots)
                 if not data or not header:
-                    raise ValueError("IL2CPP metadata is not initialized")
+                    raise MetadataNotInitializedError("IL2CPP metadata is not initialized; supply --metadata-path")
                 logger.info("Resolved in-memory IL2CPP metadata at 0x%X", data)
                 return data, header
             raise ValueError("IL2CPP metadata accessor was not found in the module")
+        except MetadataNotInitializedError:
+            raise
         except ValueError as error:
             raise ValueError(f"{error}; supply --metadata-path") from error
 
@@ -91,7 +132,7 @@ class Il2CppRegistrationResolver:
             logger.info("Found %s", name)
             return result
 
-        logger.warning("%s was not found in the module scan range", name)
+        # Callers report the miss: during startup retries it is expected and logged quietly.
         return None
 
     def find_code_registration(self, unresolved_indirect_call_count: int, image_count: int) -> Optional[int]:

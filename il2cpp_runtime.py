@@ -9,12 +9,21 @@ from typing import Optional
 from ctypes_utils import C_Ptr
 from il2cpp_metadata import (default_metadata_path_from_exe, parse_minimal_metadata_from_file,
                              parse_minimal_metadata_from_memory)
-from il2cpp_registration import Il2CppMetadataResolver, Il2CppRegistrationResolver
+from il2cpp_registration import (Il2CppMetadataResolver, Il2CppRegistrationResolver, MetadataNotInitializedError,
+                                 require_populated_code_sections)
 from il2cpp_structs import RuntimeIl2CppCodeRegistration, RuntimeIl2CppMetadataRegistration
 from il2cpp_utils import Il2CppResolutionManager
 from logger import logger
-from memory import MemoryReader, MinidumpMemory, ProcessMemory, TARGET_MODULE
+from memory import LiveTargetNotReadyError, MemoryReader, MinidumpMemory, ProcessMemory, TARGET_MODULE
 from schema_validation import validate_registered_schema
+
+
+class LiveRuntimeIncompleteError(LiveTargetNotReadyError):
+    """A watched game lacks a runtime structure bootstrap needs.
+
+    During startup the protected code and data sections are still being unpacked, so this is
+    normally not ready; if it persists, the build may be unsupported.
+    """
 
 
 @dataclass(frozen=True)
@@ -37,10 +46,17 @@ def setup_memory(minidump: Optional[str], metadata_path: Optional[str]) -> Runti
     return RuntimeSetup(mem=mem, metadata_path=resolved_metadata_path)
 
 
-def build_resolver(mem: MemoryReader, metadata_path: Optional[Path] = None) -> Il2CppResolutionManager:
-    """Discover the metadata or use an explicit file, falling back to the default location if available."""
+def build_resolver(mem: MemoryReader, metadata_path: Optional[Path] = None, *,
+                   wait_for_runtime: bool = False) -> Il2CppResolutionManager:
+    """Discover the metadata or use an explicit file, falling back to the default location if available.
+
+    With ``wait_for_runtime``, structures that are not found yet raise ``LiveRuntimeIncompleteError``
+    so a watcher can retry, and the installed-file fallback is not used.
+    """
 
     base, size = mem.module_info(TARGET_MODULE)
+    if wait_for_runtime:
+        require_populated_code_sections(mem, base, size)
     if metadata_path is not None:
         metadata = parse_minimal_metadata_from_file(metadata_path)
         logger.info("Metadata source: explicit file override (%s)", metadata_path)
@@ -50,6 +66,11 @@ def build_resolver(mem: MemoryReader, metadata_path: Optional[Path] = None) -> I
             data_address, header_address = metadata_resolver.find_global_metadata()
             metadata = parse_minimal_metadata_from_memory(mem, data_address, header_address)
         except (ValueError, RuntimeError) as error:
+            if wait_for_runtime and isinstance(error, MetadataNotInitializedError):
+                raise LiveTargetNotReadyError("IL2CPP metadata globals are not initialized; "
+                                              "supply --metadata-path if this persists") from error
+            if wait_for_runtime:
+                raise LiveRuntimeIncompleteError(f"In-memory metadata discovery failed: {error}") from error
             if not isinstance(mem, ProcessMemory):
                 raise
             fallback_path = default_metadata_path_from_exe(mem.exe_path())
@@ -61,16 +82,24 @@ def build_resolver(mem: MemoryReader, metadata_path: Optional[Path] = None) -> I
             logger.info("Metadata source: in-memory discovery")
     logger.info("Parsed metadata: type_defs=%d", len(metadata.type_defs))
 
+    def missing(name: str) -> RuntimeError:
+        if wait_for_runtime:
+            # Misses are expected while the game starts, so these retries stay quiet.
+            logger.debug("%s was not found in the module scan range", name)
+            return LiveRuntimeIncompleteError(f"Could not locate Il2Cpp{name}")
+        logger.warning("%s was not found in the module scan range", name)
+        return RuntimeError(f"Could not locate Il2Cpp{name}")
+
     registration_resolver = Il2CppRegistrationResolver(mem, base, size)
     param_ranges_count = metadata.unresolved_indirect_call_param_ranges_count
     code_reg_va = registration_resolver.find_code_registration(param_ranges_count, len(metadata.image_defs))
     if code_reg_va is None:
-        raise RuntimeError("Could not locate Il2CppCodeRegistration")
+        raise missing("CodeRegistration")
     code_reg = C_Ptr[RuntimeIl2CppCodeRegistration](code_reg_va).contents
 
     reg_va = registration_resolver.find_metadata_registration(len(metadata.type_defs))
     if reg_va is None:
-        raise RuntimeError("Could not locate Il2CppMetadataRegistration")
+        raise missing("MetadataRegistration")
     meta_reg = C_Ptr[RuntimeIl2CppMetadataRegistration](reg_va).contents
 
     resolver = Il2CppResolutionManager(mem, metadata, code_reg, meta_reg)
