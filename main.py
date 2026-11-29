@@ -359,7 +359,10 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except ProcessLookupError as error:
-        logger.error("%s. Start the game and try again.", error)
-        _wait_for_exit()
+    except (RuntimeError, OSError, ValueError) as error:
+        hint = ". Start the game and try again." if isinstance(error, ProcessLookupError) else ""
+        logger.error("%s%s", error, hint)
+        logger.debug("Exception details:", exc_info=True)
+        if sys.stdin.isatty():
+            _wait_for_exit()
         raise SystemExit(1)
