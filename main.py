@@ -252,7 +252,7 @@ def _run_live_reload_loop(
         logger.info("Reload extractor pass %d completed in %.2fs", pass_num, elapsed)
 
         try:
-            response = input("Press Enter to rescan, type d for daemon mode, or type q then Enter to exit...")
+            response = input("Press Enter to rescan, d then Enter for daemon mode, or q then Enter to exit: ")
         except EOFError:
             return
 
