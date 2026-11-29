@@ -42,8 +42,8 @@ from extractors.idle_single_mode import (IdleSingleModeOutput, extract_idle_sing
                                          resolve_idle_single_mode_data)
 from extractors.race import (RaceReplayOutput, extract_race_info_replay, race_replay_output_key,
                              resolve_race_info_replay)
-from extractors.runner import (ExtractionRunState, ExtractorPassSkips, prepare_extractor_runs, run_extractor_runs,
-                               write_json_file)
+from extractors.runner import (ExtractionRunState, ExtractorPassSkips, ExtractorTimings, prepare_extractor_runs,
+                               run_extractor_runs, write_json_file)
 from extractors.talk_gallery import extract_talk_gallery, resolve_talk_gallery
 from extractors.team_stadium import extract_team_stadium_replay, resolve_team_stadium_replay
 from extractors.trained_chara import extract_trained_chara_data, resolve_trained_chara_data
@@ -207,13 +207,14 @@ def _dump_from_singleton_roots(
         mem: MemoryReader,
         roots: ResolvedSingletonRoots,
         state: ExtractionRunState,
-        extractors: ExtractorSelection) -> float:
+        extractors: ExtractorSelection,
+        timings: Optional[ExtractorTimings] = None) -> float:
     """Run the selected extractors from already-resolved roots and return elapsed seconds."""
     t_start = time.perf_counter()
     ctx = ExtractionContext(roots)
     skips = ExtractorPassSkips()
-    prepared_runs = prepare_extractor_runs(mem, extractors, ctx, state, skips)
-    run_extractor_runs(prepared_runs, state)
+    prepared_runs = prepare_extractor_runs(mem, extractors, ctx, state, skips, timings)
+    run_extractor_runs(prepared_runs, state, timings)
     skips.log()
     return time.perf_counter() - t_start
 
@@ -226,10 +227,13 @@ def _run_extractor_pass(
         state: ExtractionRunState,
         extractors: ExtractorSelection) -> float:
     mem.clear_cache()
+    timings = ExtractorTimings()
     try:
-        refresh_live_singleton_roots(resolver, singleton_index, roots)
-        return _dump_from_singleton_roots(mem, roots, state, extractors)
+        with timings.measure("roots", "refresh"):
+            refresh_live_singleton_roots(resolver, singleton_index, roots)
+        return _dump_from_singleton_roots(mem, roots, state, extractors, timings)
     finally:
+        logger.debug("Pass timings: %s; reads: %s", timings, mem.read_stats)
         mem.clear_cache()
 
 

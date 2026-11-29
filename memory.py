@@ -77,6 +77,9 @@ class MemoryReader(Protocol):
 
     def clear_cache(self) -> None: ...
 
+    @property
+    def read_stats(self) -> ReadStats: ...
+
     def observe_reads(self, previous: Optional[MemoryReadObservation] = None) \
             -> AbstractContextManager[Optional[MemoryReadObservation]]: ...
 
@@ -147,6 +150,21 @@ class _ReaderMixin:
         return fetch_start, fetch_end
 
 
+@dataclass
+class ReadStats:
+    """Read work since the last report: cache fills, validation re-reads and memory-map scans."""
+
+    fetches: int = 0
+    fetched_bytes: int = 0
+    validated_bytes: int = 0
+    map_scans: int = 0
+
+    def __str__(self) -> str:
+        text = (f"{self.fetches} fetches ({self.fetched_bytes / 2 ** 20:.1f} MiB), "
+                f"{self.validated_bytes / 2 ** 20:.1f} MiB revalidated")
+        return text + (f", {self.map_scans} memory-map scans" if self.map_scans else "")
+
+
 class _ReadCache:
     """Bisect-backed in-memory byte cache shared by both memory backends.
 
@@ -155,13 +173,14 @@ class _ReadCache:
     order.  Both backends populate entries lazily on first access.
     """
 
-    __slots__ = ("_starts", "_entries", "_observed")
+    __slots__ = ("_starts", "_entries", "_observed", "stats")
 
     def __init__(self) -> None:
         self._starts: list[int] = []
         # start -> (exclusive_end, data)
         self._entries: dict[int, tuple[int, bytes]] = {}
         self._observed: Optional[MemoryReadSet] = None
+        self.stats = ReadStats()
 
     def lookup(self, address: int) -> Optional[tuple[int, int, bytes]]:
         """Return ``(start, end, data)`` for the cached block containing *address*, or ``None``."""
@@ -177,11 +196,14 @@ class _ReadCache:
         idx = bisect_right(self._starts, start)
         self._starts.insert(idx, start)
         self._entries[start] = (end, data)
+        self.stats.fetches += 1
+        self.stats.fetched_bytes += end - start
 
     def clear(self) -> None:
-        """Drop all cached memory blocks."""
+        """Drop all cached memory blocks and start new read counters."""
         self._starts.clear()
         self._entries.clear()
+        self.stats = ReadStats()
 
     def read(self, address: int, size: int) -> Optional[bytes]:
         """Serve *size* bytes from *address* if fully covered by one cached block."""
@@ -201,8 +223,8 @@ class _ReadCache:
                                                   address=address, size=size)
         return data
 
-    @staticmethod
-    def _validate_read_batch(start: int, end: int, reads: _ReadSamples, fetch: PointerReader) -> None:
+    def _validate_read_batch(self, start: int, end: int, reads: _ReadSamples, fetch: PointerReader) -> None:
+        self.stats.validated_bytes += end - start
         current = fetch(start, end - start)
         if len(current) != end - start:
             raise TransientMemoryReadError('Dependency validation returned an incomplete memory span',
@@ -277,6 +299,11 @@ class _ReadObservationMixin(_ReaderMixin):
     def _new_read_observation(self) -> Optional[MemoryReadObservation]:
         """Immutable readers need no live-read validation."""
         return None
+
+    @property
+    def read_stats(self) -> ReadStats:
+        """Read work since the cache was last cleared, which brackets each extraction pass."""
+        return self._cache.stats
 
     @contextmanager
     def observe_reads(self, previous: Optional[MemoryReadObservation] = None) \
@@ -1333,6 +1360,7 @@ class LinuxProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
             return region
         regions = list(self._iter_maps())
         self._map_view = [r.start for r in regions], regions
+        self._cache.stats.map_scans += 1
         return self._kept_region(address, *self._map_view)
 
     @staticmethod

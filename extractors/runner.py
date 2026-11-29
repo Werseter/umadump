@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import json
 import re
-from contextlib import contextmanager
+import time
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Optional, TYPE_CHECKING, cast as type_cast
@@ -55,6 +56,37 @@ class ExtractorPassSkips:
             groups.append(f"unavailable=[{', '.join(self.unavailable)}]")
         if groups:
             logger.debug("Extractor pass skips: %s", "; ".join(groups))
+
+
+@dataclass
+class ExtractorTimings:
+    """Seconds per extractor phase within one pass, reported as one debug line."""
+
+    seconds: dict[str, dict[str, float]] = field(default_factory=dict)
+
+    def add(self, name: str, phase: str, seconds: float) -> None:
+        phases = self.seconds.setdefault(name, {})
+        phases[phase] = phases.get(phase, 0.0) + seconds
+
+    @contextmanager
+    def measure(self, name: str, phase: str) -> Iterator[None]:
+        started = time.perf_counter()
+        try:
+            yield
+        finally:
+            self.add(name, phase, time.perf_counter() - started)
+
+    def __str__(self) -> str:
+        spent = []
+        for name, phases in self.seconds.items():
+            shown = [f"{phase} {seconds:.2f}s" for phase, seconds in phases.items() if seconds >= 0.005]
+            if shown:
+                spent.append(f"{name} {', '.join(shown)}")
+        return "; ".join(spent) or "every phase under 5ms"
+
+
+def _phase(timings: Optional[ExtractorTimings], name: str, phase: str) -> AbstractContextManager[None]:
+    return timings.measure(name, phase) if timings is not None else nullcontext()
 
 
 METADATA_HANDLE_MISMATCH_QUARANTINE_THRESHOLD = 3
@@ -127,23 +159,25 @@ def prepare_extractor_runs(
         extractors: tuple[Extractor[Any, Any, Any], ...],
         data: Any,
         state: Optional[ExtractionRunState],
-        skips: Optional[ExtractorPassSkips] = None) -> tuple[PreparedExtractorRun, ...]:
+        skips: Optional[ExtractorPassSkips] = None,
+        timings: Optional[ExtractorTimings] = None) -> tuple[PreparedExtractorRun, ...]:
     """Prepare one pass; transients defer it while persistent type mismatches are isolated."""
     prepared_runs: list[PreparedExtractorRun] = []
     for extractor in extractors:
         try:
-            with _observe_extraction_reads(reader) as observation:
-                maybe_extraction_data = extractor.resolve(data)
-                if maybe_extraction_data is None:
-                    if state is not None:
-                        state.clear_metadata_handle_mismatch(extractor.name)
-                    if skips is not None:
-                        skips.unavailable.append(extractor.name)
-                    continue
-                extraction_data = type_cast(FingerprintableExtractionData, maybe_extraction_data)
-                fingerprint = extraction_data.fingerprint()
-            if observation is not None:
-                observation.validate()
+            with _phase(timings, extractor.name, "prepare"):
+                with _observe_extraction_reads(reader) as observation:
+                    maybe_extraction_data = extractor.resolve(data)
+                    if maybe_extraction_data is None:
+                        if state is not None:
+                            state.clear_metadata_handle_mismatch(extractor.name)
+                        if skips is not None:
+                            skips.unavailable.append(extractor.name)
+                        continue
+                    extraction_data = type_cast(FingerprintableExtractionData, maybe_extraction_data)
+                    fingerprint = extraction_data.fingerprint()
+                if observation is not None:
+                    observation.validate()
         except RuntimeTypeMetadataHandleMismatchError as exc:
             failures = state.note_metadata_handle_mismatch(extractor.name) if state is not None else 1
             if failures < METADATA_HANDLE_MISMATCH_QUARANTINE_THRESHOLD:
@@ -179,23 +213,26 @@ def prepare_extractor_runs(
     return tuple(prepared_runs)
 
 
-def run_extractor_runs(prepared_runs: tuple[PreparedExtractorRun, ...], state: Optional[ExtractionRunState]) -> None:
+def run_extractor_runs(prepared_runs: tuple[PreparedExtractorRun, ...], state: Optional[ExtractionRunState],
+                       timings: Optional[ExtractorTimings] = None) -> None:
     """Decode and validate every prepared run, then persist the results."""
     decoded = [(prepared, result[0]) for prepared in prepared_runs
-               if (result := _decode_extractor_run(prepared)) is not None]
+               if (result := _decode_extractor_run(prepared, timings)) is not None]
     for prepared, payload in decoded:
-        _persist_extractor_run(prepared, payload, state)
+        _persist_extractor_run(prepared, payload, state, timings)
 
 
-def _decode_extractor_run(prepared: PreparedExtractorRun) -> tuple[Any] | None:
+def _decode_extractor_run(prepared: PreparedExtractorRun, timings: Optional[ExtractorTimings]) -> tuple[Any] | None:
     """Decode one prepared run and validate its source reads; None when it was skipped."""
     extractor = prepared.extractor
     try:
         logger.info("Running extractor: %s", extractor.name)
-        with _observe_extraction_reads(prepared.reader, prepared.observation) as observation:
+        with (_phase(timings, extractor.name, "extract"),
+              _observe_extraction_reads(prepared.reader, prepared.observation) as observation):
             payload = extractor.extract(prepared.extraction_data)
         if observation is not None:
-            observation.validate()
+            with _phase(timings, extractor.name, "validate"):
+                observation.validate()
         return (payload,)
     except RuntimeTypeMetadataHandleMismatchError as exc:
         logger.warning("%s: type metadata mismatch; extraction skipped: %s", extractor.name, exc)
@@ -210,11 +247,13 @@ def _decode_extractor_run(prepared: PreparedExtractorRun) -> tuple[Any] | None:
     return None
 
 
-def _persist_extractor_run(prepared: PreparedExtractorRun, payload: Any, state: Optional[ExtractionRunState]) -> None:
+def _persist_extractor_run(prepared: PreparedExtractorRun, payload: Any, state: Optional[ExtractionRunState],
+                           timings: Optional[ExtractorTimings]) -> None:
     """Write a validated payload and remember its fingerprint once it is saved."""
     extractor = prepared.extractor
     try:
-        _write_extractor_payload(extractor, payload)
+        with _phase(timings, extractor.name, "write"):
+            _write_extractor_payload(extractor, payload)
     except Exception:
         logger.exception("Error in extractor %s", extractor.name)
         return
