@@ -828,8 +828,7 @@ class WindowsProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
 
     def __init__(self, process_name: str = TARGET_PROCESS) -> None:
         self._process_name = process_name
-        self._pid = self._find_pid_by_name(process_name)
-        self._process = self._open_process(self._pid)
+        self._pid, self._process = self._open_target_process(process_name)
         self._cache = _ReadCache()
         self._register()
 
@@ -971,12 +970,10 @@ class WindowsProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
         return bytes(buf.raw[:actual])
 
     @staticmethod
-    def _find_pid_by_name(process_name: str) -> int:
+    def _matching_pids(process_name: str) -> list[int]:
+        name = process_name.lower()
         with _snapshot_entries(_PROCESSENTRY32W, _kernel32.Process32FirstW, _kernel32.Process32NextW) as entries:
-            for entry in entries:
-                if entry.szExeFile.lower() == process_name.lower():
-                    return int(entry.th32ProcessID)
-        raise ProcessLookupError(f"Target process not found: {process_name}")
+            return [int(entry.th32ProcessID) for entry in entries if entry.szExeFile.lower() == name]
 
     @staticmethod
     def _open_process(pid: int) -> HANDLE:
@@ -997,6 +994,29 @@ class WindowsProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
                 if entry.szModule.lower() == target:
                     return int(entry.modBaseAddr), int(entry.modBaseSize)
         raise LiveTargetNotReadyError(f"{module_name} is not loaded in PID {pid}; the game may still be starting")
+
+    @classmethod
+    def _open_target_process(cls, process_name: str) -> tuple[int, HANDLE]:
+        pids = cls._matching_pids(process_name)
+        if not pids:
+            raise ProcessLookupError(f"Target process not found: {process_name}")
+        if len(pids) == 1:
+            # Bootstrap already checks the module; only probe here to disambiguate candidates.
+            return pids[0], cls._open_process(pids[0])
+
+        failure: RuntimeError | None = None
+        for pid in pids:
+            try:
+                cls._find_module_by_name(pid, TARGET_MODULE)
+                return pid, cls._open_process(pid)
+            except LiveTargetNotReadyError:
+                continue
+            except RuntimeError as error:
+                failure = error
+        if failure is not None:
+            raise failure
+        raise LiveTargetNotReadyError(f"No ready {process_name} process has {TARGET_MODULE} loaded; "
+                                      "the game may still be starting or only launcher processes remain")
 
     def _iter_regions(self, base: int, size: int) -> Iterator[tuple[int, int, _MEMORY_BASIC_INFORMATION]]:
         cursor = max(0, int(base))
