@@ -1110,6 +1110,7 @@ class LinuxProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
             raise ProcessLookupError(f"Target process {self._pid} exited during selection") from error
 
         self._cache = _ReadCache()
+        self._map_view: Optional[tuple[list[int], list[MemoryRegion]]] = None
 
         self._register()
 
@@ -1136,6 +1137,7 @@ class LinuxProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
 
     def clear_cache(self) -> None:
         self._cache.clear()
+        self._map_view = None
 
     @property
     def process_identity(self) -> tuple[int, int]:
@@ -1325,11 +1327,18 @@ class LinuxProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
                                    offset=int(parts[2], 16))
 
     def _region_containing(self, address: int) -> MemoryRegion | None:
-        for region in self._iter_maps():
-            if region.start <= address < region.end:
-                return region
+        """Return the mapping holding ``address``, re-reading /proc maps when the kept copy has no readable one."""
+        if self._map_view is not None and (region := self._kept_region(address, *self._map_view)) is not None \
+                and region.readable:
+            return region
+        regions = list(self._iter_maps())
+        self._map_view = [r.start for r in regions], regions
+        return self._kept_region(address, *self._map_view)
 
-        return None
+    @staticmethod
+    def _kept_region(address: int, starts: list[int], regions: list[MemoryRegion]) -> MemoryRegion | None:
+        index = bisect_right(starts, address) - 1
+        return regions[index] if index >= 0 and address < regions[index].end else None
 
     def _iter_regions(self, base: int, size: int) -> Iterator[tuple[int, int, MemoryRegion]]:
         end = base + size
