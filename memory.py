@@ -765,31 +765,28 @@ else:
 # ---------------------------------------------------------------------------
 
 @contextmanager
-def _toolhelp_snapshot(flags: int, pid: int = 0) -> Iterator[HANDLE]:
-    """Context manager that opens and closes a Toolhelp32 snapshot handle."""
-    snap = _kernel32.CreateToolhelp32Snapshot(flags, pid)
+def _snapshot_entries[T: (_PROCESSENTRY32W, _MODULEENTRY32W)](
+        entry_type: type[T], first_fn: Callable[[HANDLE, T], BOOL], next_fn: Callable[[HANDLE, T], BOOL], *,
+        module_pid: int | None = None) -> Iterator[Iterator[T]]:
+    """Iterate processes, or modules for one PID, while the snapshot handle is open."""
+
+    def entries(snap: HANDLE) -> Iterator[T]:
+        entry = entry_type()
+        entry.dwSize = DWORD(sizeof(entry_type))
+        ok = first_fn(snap, entry)
+        while ok:
+            yield entry
+            ok = next_fn(snap, entry)
+
+    flags = TH32CS_SNAPPROCESS if module_pid is None else TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32
+    snap = _kernel32.CreateToolhelp32Snapshot(flags, module_pid or 0)
     if snap == INVALID_HANDLE_VALUE:
-        raise RuntimeError(
-                f"CreateToolhelp32Snapshot(flags=0x{flags:X}, pid={pid}) failed "
-                f"(winerror={get_last_error()})"
-        )
+        raise RuntimeError(f"CreateToolhelp32Snapshot(flags=0x{flags:X}, pid={module_pid or 0}) failed "
+                           f"(winerror={get_last_error()})")
     try:
-        yield snap
+        yield entries(snap)
     finally:
         _kernel32.CloseHandle(snap)
-
-
-def _iter_snapshot[_SnapshotEntryT: CStructureDataclass](
-        snap: HANDLE, entry_type: type[_SnapshotEntryT], first_fn: Callable[[HANDLE, _SnapshotEntryT], BOOL],
-        next_fn: Callable[[HANDLE, _SnapshotEntryT], BOOL]) -> Iterator[_SnapshotEntryT]:
-    """Yield successive entries from an open Toolhelp32 snapshot."""
-    entry = entry_type()
-    # Toolhelp32 entry structs require dwSize to be initialized before first call.
-    entry.dwSize = sizeof(entry_type)  # type: ignore[attr-defined]
-    ok = first_fn(snap, entry)
-    while ok:
-        yield entry
-        ok = next_fn(snap, entry)
 
 
 class WindowsProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
@@ -956,9 +953,8 @@ class WindowsProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
 
     @staticmethod
     def _find_pid_by_name(process_name: str) -> int:
-        with _toolhelp_snapshot(TH32CS_SNAPPROCESS) as snap:
-            for entry in _iter_snapshot(snap, _PROCESSENTRY32W,
-                                        _kernel32.Process32FirstW, _kernel32.Process32NextW):
+        with _snapshot_entries(_PROCESSENTRY32W, _kernel32.Process32FirstW, _kernel32.Process32NextW) as entries:
+            for entry in entries:
                 if entry.szExeFile.lower() == process_name.lower():
                     return int(entry.th32ProcessID)
         raise ProcessLookupError(f"Target process not found: {process_name}")
@@ -974,9 +970,9 @@ class WindowsProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
     @staticmethod
     def _find_module_by_name(pid: int, module_name: str) -> tuple[int, int]:
         target = module_name.lower()
-        with _toolhelp_snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) as snap:
-            for entry in _iter_snapshot(snap, _MODULEENTRY32W,
-                                        _kernel32.Module32FirstW, _kernel32.Module32NextW):
+        with _snapshot_entries(_MODULEENTRY32W, _kernel32.Module32FirstW, _kernel32.Module32NextW,
+                               module_pid=pid) as entries:
+            for entry in entries:
                 if entry.szModule.lower() == target:
                     return int(entry.modBaseAddr), int(entry.modBaseSize)
         raise RuntimeError(f"Module not found: {module_name}")
