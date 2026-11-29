@@ -57,6 +57,10 @@ class InconsistentMemoryReadError(TransientMemoryReadError):
     pass
 
 
+class LiveTargetNotReadyError(RuntimeError):
+    """The live target disappeared or its modules are not ready to inspect."""
+
+
 # ---------------------------------------------------------------------------
 # Protocol
 # ---------------------------------------------------------------------------
@@ -506,7 +510,11 @@ TH32CS_SNAPPROCESS = 0x00000002
 TH32CS_SNAPMODULE = 0x00000008
 TH32CS_SNAPMODULE32 = 0x00000010
 INVALID_HANDLE_VALUE = c_void_p(-1).value
+ERROR_NO_MORE_FILES = 18
+ERROR_BAD_LENGTH = 24
+ERROR_INVALID_PARAMETER = 87
 STILL_ACTIVE = 259
+ERROR_PARTIAL_COPY = 299
 
 MEM_COMMIT = 0x1000
 MEM_IMAGE = 0x1000000
@@ -750,7 +758,7 @@ if TYPE_CHECKING:
     _libc: _LibCAPI
 
 if os.name == "nt":
-    from ctypes import WINFUNCTYPE, WinDLL, get_last_error
+    from ctypes import WINFUNCTYPE, WinDLL, WinError, get_last_error
 
     _kernel32 = _Kernel32Api()
     _ntdll = _NtdllApi()
@@ -763,6 +771,14 @@ else:
 # ---------------------------------------------------------------------------
 # Toolhelp snapshot helpers
 # ---------------------------------------------------------------------------
+
+def _toolhelp_error(operation: str, code: int, module_pid: int | None) -> RuntimeError:
+    target = "" if module_pid is None else f" for PID {module_pid}"
+    message = f"{operation}{target} failed: {WinError(code)}"
+    if module_pid is not None and code in (ERROR_BAD_LENGTH, ERROR_INVALID_PARAMETER, ERROR_PARTIAL_COPY):
+        return LiveTargetNotReadyError(message)
+    return RuntimeError(message)
+
 
 @contextmanager
 def _snapshot_entries[T: (_PROCESSENTRY32W, _MODULEENTRY32W)](
@@ -777,12 +793,15 @@ def _snapshot_entries[T: (_PROCESSENTRY32W, _MODULEENTRY32W)](
         while ok:
             yield entry
             ok = next_fn(snap, entry)
+        if (error := get_last_error()) != ERROR_NO_MORE_FILES:
+            operation = "Process enumeration" if module_pid is None else "Module enumeration"
+            raise _toolhelp_error(operation, error, module_pid)
 
     flags = TH32CS_SNAPPROCESS if module_pid is None else TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32
     snap = _kernel32.CreateToolhelp32Snapshot(flags, module_pid or 0)
     if snap == INVALID_HANDLE_VALUE:
-        raise RuntimeError(f"CreateToolhelp32Snapshot(flags=0x{flags:X}, pid={module_pid or 0}) failed "
-                           f"(winerror={get_last_error()})")
+        error = get_last_error()
+        raise _toolhelp_error(f"CreateToolhelp32Snapshot(flags=0x{flags:X})", error, module_pid)
     try:
         yield entries(snap)
     finally:
@@ -964,7 +983,9 @@ class WindowsProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
         access = PROCESS_VM_READ | PROCESS_QUERY_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION
         handle = _kernel32.OpenProcess(access, False, pid)
         if not handle:
-            raise RuntimeError(f"OpenProcess failed for pid {pid} (winerror={get_last_error()})")
+            error = get_last_error()
+            error_type = LiveTargetNotReadyError if error == ERROR_INVALID_PARAMETER else RuntimeError
+            raise error_type(f"OpenProcess failed for PID {pid}: {WinError(error)}")
         return handle
 
     @staticmethod
@@ -975,7 +996,7 @@ class WindowsProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
             for entry in entries:
                 if entry.szModule.lower() == target:
                     return int(entry.modBaseAddr), int(entry.modBaseSize)
-        raise RuntimeError(f"Module not found: {module_name}")
+        raise LiveTargetNotReadyError(f"{module_name} is not loaded in PID {pid}; the game may still be starting")
 
     def _iter_regions(self, base: int, size: int) -> Iterator[tuple[int, int, _MEMORY_BASIC_INFORMATION]]:
         cursor = max(0, int(base))
@@ -1093,7 +1114,7 @@ class LinuxProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
         regions = [r for r in self._iter_maps() if r.pathname and os.path.basename(r.pathname).lower() == module_name]
 
         if not regions:
-            raise RuntimeError(f"Module not found: {module_name}")
+            raise LiveTargetNotReadyError(f"Module not found: {module_name}")
 
         base = min(r.start for r in regions)
         end = max(r.end for r in regions)
@@ -1168,7 +1189,10 @@ class LinuxProcessMemory(_ReadObservationMixin, _RegionChunkScanMixin):
         return bytes(buf.raw[:nread])
 
     def _fetch_region_into_cache(self, address: int, min_size: int) -> None:
-        region = self._region_containing(address)
+        try:
+            region = self._region_containing(address)
+        except (FileNotFoundError, ProcessLookupError) as error:
+            raise TransientMemoryReadError(str(error), address=address, size=min_size) from error
 
         if region is None:
             raise TransientMemoryReadError(f"Address 0x{address:X} is unmapped", address=address)
