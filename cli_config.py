@@ -173,7 +173,8 @@ def parse_args(argv: list[str] | None = None, *, extractor_names: tuple[str, ...
         parser.add_argument("--no-update-check", action="store_true",
                             help="Skip the startup GitHub release check"): False,
         parser.add_argument("--rerun-mode", choices=_RERUN_MODES,
-                            help="Live rerun behavior; watch waits for the game and reattaches after it exits"): "prompt",
+                            help="Live rerun behavior; watch and daemon wait for the game, then watch waits for "
+                                 "the next launch and daemon exits with it"): "prompt",
         parser.add_argument("--poll-interval", type=float, help="Seconds between polls in daemon or watch mode"): 2.0,
         parser.add_argument("--validate-only", action=argparse.BooleanOptionalAction,
                             help="Only validate registered classes and exit"): False,

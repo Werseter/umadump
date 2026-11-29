@@ -362,12 +362,11 @@ def _prepare_run_pass(setup: RuntimeSetup, args: Namespace, *, wait_for_runtime:
 
 
 def _run_session(setup: RuntimeSetup, args: Namespace) -> None:
+    """Run a single pass or the prompt on a game that is already running, or on a minidump."""
     run_pass = _prepare_run_pass(setup, args)
     if run_pass is None:
         return
-    if args.rerun_mode == "daemon":
-        _run_live_daemon_loop(setup.mem, run_pass, args.poll_interval)
-    elif args.rerun_mode == "prompt":
+    if args.rerun_mode == "prompt":
         _run_live_reload_loop(setup.mem, run_pass, args.poll_interval)
     else:
         elapsed = run_pass(ExtractionRunState())
@@ -413,7 +412,13 @@ class _AttachTarget:
 class _AttachState:
     """The game process being attached to, kept across polls until it exits."""
 
+    watch: bool  # otherwise daemon mode, which ends once its game is gone
     target: Optional[_AttachTarget] = None
+    attached: bool = False  # a session has run, so a missing game has exited rather than not started
+
+    @property
+    def label(self) -> str:
+        return "Watch mode" if self.watch else "Daemon mode"
 
     def target_for(self, identity: tuple[int, int]) -> _AttachTarget:
         if self.target is None or self.target.identity != identity:
@@ -428,19 +433,19 @@ class _AttachState:
         """
         reason = str(error)
         if reason != target.last_reason:
-            logger.debug("Watch mode: %s", reason)
+            logger.debug("%s: %s", self.label, reason)
             target.last_reason = reason
         if not target.grace_expired:
             return
         if isinstance(error, LiveRuntimeIncompleteError):
             if target.parked_at is None:
-                logger.error("Watch mode: %s after %.0fs; this game build may be unsupported. Retrying %s every "
-                             "%.0fs until it exits", reason, target.startup_elapsed, target.describe(),
+                logger.error("%s: %s after %.0fs; this game build may be unsupported. Retrying %s every %.0fs "
+                             "until it exits", self.label, reason, target.startup_elapsed, target.describe(),
                              WATCH_PARKED_RETRY_SECONDS)
             target.parked_at = time.monotonic()
         elif not target.reported:
-            logger.warning("Watch mode: %s is still not ready after %.0fs: %s",
-                           target.describe(), target.startup_elapsed, reason)
+            logger.warning("%s: %s is still not ready after %.0fs: %s",
+                           self.label, target.describe(), target.startup_elapsed, reason)
             target.reported = True
 
 
@@ -452,7 +457,7 @@ def _open_game(attach: _AttachState) -> LiveMemoryReader | _Attempt:
         attach.target = None
         return _Attempt.ABSENT
     except LiveTargetNotReadyError as error:
-        logger.debug("Watch mode: %s", error)
+        logger.debug("%s: %s", attach.label, error)
         return _Attempt.WAITING
 
 
@@ -479,11 +484,12 @@ def _bootstrap(setup: RuntimeSetup, args: Namespace, attach: _AttachState,
 def _run_attached(setup: RuntimeSetup, run_pass: Callable[[ExtractionRunState], float], args: Namespace,
                   attach: _AttachState, target: _AttachTarget) -> _Attempt:
     """Run daemon passes until the game exits, the user stops or the session is lost."""
+    attach.attached = True
     try:
         exited = _run_live_daemon_loop(setup.mem, run_pass, args.poll_interval)
     except LiveSessionLostError as error:
         # Dropping the target makes the next poll a fresh bootstrap with its own startup grace.
-        logger.warning("Watch mode: %s; reattaching to %s", error, target.describe())
+        logger.warning("%s: %s; reattaching to %s", attach.label, error, target.describe())
         attach.target = None
         return _Attempt.WAITING
     except (TransientMemoryReadError, TransientRuntimeValidationError):
@@ -506,7 +512,7 @@ def _run_live_attempt(args: Namespace, attach: _AttachState) -> _Attempt:
         try:
             target = attach.target_for(mem.process_identity)
         except LiveTargetNotReadyError as error:  # the process identity could not be read
-            logger.debug("Watch mode: %s", error)
+            logger.debug("%s: %s", attach.label, error)
             return _Attempt.WAITING
         if target.parked:
             return _Attempt.WAITING
@@ -518,17 +524,27 @@ def _run_live_attempt(args: Namespace, attach: _AttachState) -> _Attempt:
 
 
 def _run_live_watch_loop(args: Namespace) -> None:
-    """Attach whenever the game runs and wait for the next launch after it exits."""
+    """Attach whenever the game runs: watch mode waits for every launch, daemon mode ends with the first.
+
+    Daemon mode waits for the game exactly like watch mode, so a launcher or Steam launch options
+    can start umadump together with the game.
+    """
+    watch = args.rerun_mode == "watch"
     poll_interval = max(0.1, float(args.poll_interval))
-    logger.info("Watch mode started; waiting for the game (polling every %.2fs)", poll_interval)
-    attach = _AttachState()
+    attach = _AttachState(watch=watch)
+    logger.info("%s started; waiting for the game (polling every %.2fs)", attach.label, poll_interval)
     try:
         while (outcome := _run_live_attempt(args, attach)) is not _Attempt.DONE:
+            if not watch and attach.attached and outcome is not _Attempt.WAITING:
+                if outcome is _Attempt.ABSENT:  # it exited while a lost session was being reattached
+                    logger.info("Target process has exited; stopping daemon mode")
+                return
             if outcome is _Attempt.EXITED:
                 logger.info("Watch mode: waiting for the game to reopen")
             time.sleep(poll_interval)
     except KeyboardInterrupt:
-        logger.info("Stopping watch mode")
+        logger.info("Stopping %s", attach.label.lower())
+
 
 def main() -> None:
     extractor_names = tuple(extractor.name for extractor in EXTRACTORS)
@@ -547,7 +563,7 @@ def main() -> None:
     if not args.no_update_check:
         notify_if_update_available(CURRENT_VERSION)
 
-    if args.rerun_mode == "watch" and not args.validate_only:
+    if args.rerun_mode in ("watch", "daemon") and not args.validate_only:
         try:
             _run_live_watch_loop(args)
         finally:

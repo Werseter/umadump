@@ -281,8 +281,9 @@ setting and its allowed values.
 
 New configurations set `live.rerun_mode` to `"prompt"` to choose after each pass.
 Set it to `"watch"` to wait for the game and keep running between game sessions,
-`"daemon"` to monitor the game, or `"once"` for a single pass. Watch mode waits
-for the game to load; the others need it running.
+`"daemon"` to stop once the game exits, or `"once"` for a single pass. Watch and
+daemon modes wait for the game to load, so Steam launch options can start daemon
+mode together with the game. Prompt and once need the game running.
 
 The `minidump` section applies only when you pass `--minidump PATH`. Minidumps
 still run once, and the dump path is never saved. CLI options override saved
