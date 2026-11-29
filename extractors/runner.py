@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -63,6 +64,23 @@ METADATA_HANDLE_MISMATCH_QUARANTINE_THRESHOLD = 3
 class ExtractionRunState:
     fingerprints: dict[str, ExtractorFingerprint] = field(default_factory=dict)
     metadata_handle_mismatch_streaks: dict[str, int] = field(default_factory=dict)
+    deferral_reasons: set[str] = field(default_factory=set)  # reasons reported since the last undeferred pass
+    deferral_count: int = 0
+
+    def note_deferral(self, reason: str) -> bool:
+        """Count a deferred pass; return whether its reason is new to this stretch and worth reporting."""
+        self.deferral_count += 1
+        if reason in self.deferral_reasons:
+            return False
+        self.deferral_reasons.add(reason)
+        return True
+
+    def end_deferral(self) -> None:
+        if self.deferral_count > 1:
+            logger.info("Extractor passes resumed after %d deferred passes (%s)",
+                        self.deferral_count, "; ".join(sorted(self.deferral_reasons)))
+        self.deferral_reasons.clear()
+        self.deferral_count = 0
 
     def note_metadata_handle_mismatch(self, name: str) -> int:
         failures = self.metadata_handle_mismatch_streaks.get(name, 0) + 1
@@ -84,6 +102,11 @@ def _log_transient(message: str, name: str,
     """Report confirmed byte changes at DEBUG and other transient failures at WARNING."""
     log = logger.debug if isinstance(error, InconsistentMemoryReadError) else logger.warning
     log(message, name, error)
+
+
+def _deferral_reason(name: str, error: TransientMemoryReadError | TransientRuntimeValidationError) -> str:
+    """Name a deferral by extractor and message, ignoring the addresses and counts that change between passes."""
+    return f"{name}: {re.sub(r'0x[0-9A-Fa-f]+|\d+', '#', str(error))}"
 
 
 @contextmanager
@@ -137,7 +160,11 @@ def prepare_extractor_runs(
                 logger.debug("%s: quarantined type metadata mismatch persists: %s", extractor.name, exc)
             continue
         except (TransientMemoryReadError, TransientRuntimeValidationError) as exc:
-            _log_transient("%s: transient memory state; extractor pass deferred: %s", extractor.name, exc)
+            # Each reason warns once per stretch of deferred passes (the game at its title screen, say).
+            if state is None or state.note_deferral(_deferral_reason(extractor.name, exc)):
+                _log_transient("%s: transient memory state; extractor pass deferred: %s", extractor.name, exc)
+            else:
+                logger.debug("%s: transient memory state; extractor pass deferred again: %s", extractor.name, exc)
             return ()
         except Exception:
             logger.exception("Error preparing extractor %s", extractor.name)
@@ -147,6 +174,8 @@ def prepare_extractor_runs(
         if _skip_unchanged_extractor(extractor.name, fingerprint, state, skips):
             continue
         prepared_runs.append(PreparedExtractorRun(extractor, extraction_data, fingerprint, reader, observation))
+    if state is not None:
+        state.end_deferral()
     return tuple(prepared_runs)
 
 
