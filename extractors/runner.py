@@ -98,6 +98,19 @@ class ExtractionRunState:
     metadata_handle_mismatch_streaks: dict[str, int] = field(default_factory=dict)
     deferral_reasons: set[str] = field(default_factory=set)  # reasons reported since the last undeferred pass
     deferral_count: int = 0
+    rejected: set[str] = field(default_factory=set)  # extractors whose reads the latest pass rejected as transient
+    skip_reasons: dict[str, set[str]] = field(default_factory=dict)  # per extractor, until it decodes or is unavailable
+
+    def note_skip(self, name: str, reason: str) -> bool:
+        """Return whether a skipped extraction's reason is new to this extractor's stretch of skips."""
+        reasons = self.skip_reasons.setdefault(name, set())
+        if reason in reasons:
+            return False
+        reasons.add(reason)
+        return True
+
+    def end_skips(self, name: str) -> None:
+        self.skip_reasons.pop(name, None)
 
     def note_deferral(self, reason: str) -> bool:
         """Count a deferred pass; return whether its reason is new to this stretch and worth reporting."""
@@ -137,7 +150,7 @@ def _log_transient(message: str, name: str,
 
 
 def _deferral_reason(name: str, error: TransientMemoryReadError | TransientRuntimeValidationError) -> str:
-    """Name a deferral by extractor and message, ignoring the addresses and counts that change between passes."""
+    """Name a rejection by extractor and message, ignoring the addresses and counts that change between passes."""
     return f"{name}: {re.sub(r'0x[0-9A-Fa-f]+|\d+', '#', str(error))}"
 
 
@@ -163,6 +176,8 @@ def prepare_extractor_runs(
         timings: Optional[ExtractorTimings] = None) -> tuple[PreparedExtractorRun, ...]:
     """Prepare one pass; transients defer it while persistent type mismatches are isolated."""
     prepared_runs: list[PreparedExtractorRun] = []
+    if state is not None:
+        state.rejected.clear()
     for extractor in extractors:
         try:
             with _phase(timings, extractor.name, "prepare"):
@@ -171,6 +186,7 @@ def prepare_extractor_runs(
                     if maybe_extraction_data is None:
                         if state is not None:
                             state.clear_metadata_handle_mismatch(extractor.name)
+                            state.end_skips(extractor.name)
                         if skips is not None:
                             skips.unavailable.append(extractor.name)
                         continue
@@ -199,6 +215,8 @@ def prepare_extractor_runs(
                 _log_transient("%s: transient memory state; extractor pass deferred: %s", extractor.name, exc)
             else:
                 logger.debug("%s: transient memory state; extractor pass deferred again: %s", extractor.name, exc)
+            if state is not None:
+                state.rejected.update(deferred.name for deferred in extractors)
             return ()
         except Exception:
             logger.exception("Error preparing extractor %s", extractor.name)
@@ -217,12 +235,13 @@ def run_extractor_runs(prepared_runs: tuple[PreparedExtractorRun, ...], state: O
                        timings: Optional[ExtractorTimings] = None) -> None:
     """Decode and validate every prepared run, then persist the results."""
     decoded = [(prepared, result[0]) for prepared in prepared_runs
-               if (result := _decode_extractor_run(prepared, timings)) is not None]
+               if (result := _decode_extractor_run(prepared, state, timings)) is not None]
     for prepared, payload in decoded:
         _persist_extractor_run(prepared, payload, state, timings)
 
 
-def _decode_extractor_run(prepared: PreparedExtractorRun, timings: Optional[ExtractorTimings]) -> tuple[Any] | None:
+def _decode_extractor_run(prepared: PreparedExtractorRun, state: Optional[ExtractionRunState],
+                          timings: Optional[ExtractorTimings]) -> tuple[Any] | None:
     """Decode one prepared run and validate its source reads; None when it was skipped."""
     extractor = prepared.extractor
     try:
@@ -233,12 +252,20 @@ def _decode_extractor_run(prepared: PreparedExtractorRun, timings: Optional[Extr
         if observation is not None:
             with _phase(timings, extractor.name, "validate"):
                 observation.validate()
+        if state is not None:
+            state.end_skips(extractor.name)
         return (payload,)
     except RuntimeTypeMetadataHandleMismatchError as exc:
         logger.warning("%s: type metadata mismatch; extraction skipped: %s", extractor.name, exc)
     except (TransientMemoryReadError, TransientRuntimeValidationError) as exc:
-        # Pointers below the precheck boundary can still change before decode.
-        _log_transient("%s: transient memory state; extraction skipped: %s", extractor.name, exc)
+        # Pointers below the precheck boundary can still change before decode. Each reason warns once per
+        # stretch of skips, which recovery re-reads would otherwise repeat several times a second.
+        if state is None or state.note_skip(extractor.name, _deferral_reason(extractor.name, exc)):
+            _log_transient("%s: transient memory state; extraction skipped: %s", extractor.name, exc)
+        else:
+            logger.debug("%s: transient memory state; extraction skipped again: %s", extractor.name, exc)
+        if state is not None:
+            state.rejected.add(extractor.name)
     except Exception:
         logger.exception("Error in extractor %s", extractor.name)
     finally:

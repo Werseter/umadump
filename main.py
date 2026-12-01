@@ -9,7 +9,7 @@ from argparse import Namespace
 from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from pathlib import Path
-from typing import Any, Callable, Generic, Optional, TypeVar
+from typing import Any, Callable, Generic, Optional, Protocol, TypeVar
 
 
 def _wait_for_exit() -> None:
@@ -237,13 +237,19 @@ def _run_extractor_pass(
         mem.clear_cache()
 
 
+class ExtractionPass(Protocol):
+    """One extraction pass over the session's extractors, or over only the named ones; returns elapsed seconds."""
+
+    def __call__(self, state: ExtractionRunState, only: Optional[frozenset[str]] = None) -> float: ...
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
 def _run_live_reload_loop(
         mem: MemoryReader,
-        run_pass: Callable[[ExtractionRunState], float],
+        run_pass: ExtractionPass,
         poll_interval: float) -> None:
     """Repeatedly rerun extractors using fixed singleton roots and fresh memory reads."""
     state = ExtractionRunState()
@@ -293,40 +299,91 @@ class LiveSessionLostError(RuntimeError):
     """Consecutive passes could not read the attached game although it still appears to run."""
 
 
+RECOVERY_POLL_INTERVAL = 0.25
+"""Seconds before a daemon pass re-reads the extractors whose reads the previous pass rejected."""
+
+
+@dataclass
+class _RecoveryRepolls:
+    """Re-read rejected extractors between regular daemon passes, whose cadence stays the poll interval.
+
+    A screen can be gone by the next regular pass, so extractors whose reads a pass rejected as transient
+    are re-read every RECOVERY_POLL_INTERVAL until they read cleanly or the next regular pass is due. An
+    extractor still rejected then is left to the regular passes until one of them stops rejecting it, so a
+    long stretch of rejections (the title screen, say) costs one burst of re-reads.
+    """
+
+    poll_interval: float
+    due: float = 0.0  # when the next regular pass runs
+    retry: frozenset[str] = frozenset()  # what the next pass re-reads; empty for a regular pass
+    exhausted: set[str] = field(default_factory=set)  # extractors whose re-reads ran out in this stretch
+
+    def schedule(self, rejected: Optional[frozenset[str]]) -> float:
+        """Return the delay before the next pass, given what the latest pass rejected (None: it failed outright).
+
+        The next pass re-reads ``retry`` when that is not empty and is a regular pass otherwise.
+        """
+        now = time.monotonic()
+        if not self.retry:  # the latest pass was a regular one
+            self.due = now + self.poll_interval
+            if rejected is not None:
+                self.exhausted &= rejected
+        pending = (rejected or frozenset()) - self.exhausted
+        if pending and now + RECOVERY_POLL_INTERVAL < self.due:
+            self.retry = pending
+            return RECOVERY_POLL_INTERVAL
+        self.exhausted |= pending
+        self.retry = frozenset()
+        return max(0.0, self.due - now)
+
+
 def _run_live_daemon_loop(
         mem: MemoryReader,
-        run_pass: Callable[[ExtractionRunState], float],
+        run_pass: ExtractionPass,
         poll_interval: float,
         maybe_state: Optional[ExtractionRunState] = None) -> bool:
     """Run extractors repeatedly; return whether the target exited rather than the user stopping.
 
     A pass whose root refresh hits a transient read is deferred. The game can unmap its runtime
-    while shutting down before the process ends, so only a sustained failure ends the session.
+    while shutting down before the process ends, so only a sustained failure of the regular passes
+    ends the session. Extractors whose reads a pass rejected are re-read sooner (_RecoveryRepolls).
     """
     state = maybe_state or ExtractionRunState()
     pass_num = 1
     failures = 0
     poll_interval = max(0.1, float(poll_interval))
-    logger.info("Daemon mode started; polling every %.2fs", poll_interval)
+    recovery = _RecoveryRepolls(poll_interval)
+    logger.info("Daemon mode started; polling every %.2fs, re-reading rejected extractors after %.2fs",
+                poll_interval, RECOVERY_POLL_INTERVAL)
     while mem.is_alive():
+        retry = recovery.retry
+        rejected: Optional[frozenset[str]] = None
         try:
-            elapsed = run_pass(state)
+            elapsed = run_pass(state, retry or None)
         except (TransientMemoryReadError, TransientRuntimeValidationError) as error:
             if not mem.is_alive():
                 break
-            failures += 1
-            if failures >= LIVE_PASS_FAILURE_LIMIT:
-                raise LiveSessionLostError(
-                        f"{failures} consecutive extractor passes could not read the game: {error}") from error
-            logger.debug("Daemon extractor pass %d deferred (%d/%d): %s",
-                         pass_num, failures, LIVE_PASS_FAILURE_LIMIT, error)
+            if retry:  # a failed re-read is not a missed regular pass
+                logger.debug("Daemon pass %d re-reading %s deferred: %s", pass_num, ", ".join(sorted(retry)), error)
+            else:
+                failures += 1
+                if failures >= LIVE_PASS_FAILURE_LIMIT:
+                    raise LiveSessionLostError(
+                            f"{failures} consecutive extractor passes could not read the game: {error}") from error
+                logger.debug("Daemon extractor pass %d deferred (%d/%d): %s",
+                             pass_num, failures, LIVE_PASS_FAILURE_LIMIT, error)
         else:
-            failures = 0
-            logger.debug("Daemon extractor pass %d completed in %.2fs", pass_num, elapsed)
+            rejected = frozenset(state.rejected)
+            if retry:
+                logger.debug("Daemon pass %d re-read %s in %.2fs; %s", pass_num, ", ".join(sorted(retry)), elapsed,
+                             f"rejected again: {', '.join(sorted(rejected))}" if rejected else "none rejected")
+            else:
+                failures = 0
+                logger.debug("Daemon extractor pass %d completed in %.2fs", pass_num, elapsed)
 
         pass_num += 1
         try:
-            time.sleep(poll_interval)
+            time.sleep(recovery.schedule(rejected))
         except KeyboardInterrupt:
             logger.info("Stopping daemon mode")
             return False
@@ -336,7 +393,7 @@ def _run_live_daemon_loop(
 
 
 def _prepare_run_pass(setup: RuntimeSetup, args: Namespace, *, wait_for_runtime: bool = False,
-                      allow_metadata_fallback: bool = True) -> Callable[[ExtractionRunState], float] | None:
+                      allow_metadata_fallback: bool = True) -> ExtractionPass | None:
     """Bootstrap an attached process, returning no extraction pass for validation-only runs."""
     try:
         resolver = build_resolver(setup.mem, setup.metadata_path, wait_for_runtime=wait_for_runtime,
@@ -360,8 +417,10 @@ def _prepare_run_pass(setup: RuntimeSetup, args: Namespace, *, wait_for_runtime:
     finally:
         setup.mem.clear_cache()
 
-    def run_pass(state: ExtractionRunState) -> float:
-        return _run_extractor_pass(setup.mem, resolver, singleton_index, roots, state, extractors)
+    def run_pass(state: ExtractionRunState, only: Optional[frozenset[str]] = None) -> float:
+        selected = extractors if only is None else tuple(
+                extractor for extractor in extractors if extractor.name in only)
+        return _run_extractor_pass(setup.mem, resolver, singleton_index, roots, state, selected)
 
     return run_pass
 
@@ -467,7 +526,7 @@ def _open_game(attach: _AttachState) -> LiveMemoryReader | _Attempt:
 
 
 def _bootstrap(setup: RuntimeSetup, args: Namespace, attach: _AttachState,
-               target: _AttachTarget) -> Callable[[ExtractionRunState], float] | _Attempt:
+               target: _AttachTarget) -> ExtractionPass | _Attempt:
     """Bootstrap the opened game into an extraction pass, or say why polling continues."""
     RuntimeValidatableIl2CppClassManager.reset_runtime_handles()
     CareerLogManager.reset_session()
@@ -486,7 +545,7 @@ def _bootstrap(setup: RuntimeSetup, args: Namespace, attach: _AttachState,
     return _Attempt.DONE if run_pass is None else run_pass  # validate-only runs end with the bootstrap
 
 
-def _run_attached(setup: RuntimeSetup, run_pass: Callable[[ExtractionRunState], float], args: Namespace,
+def _run_attached(setup: RuntimeSetup, run_pass: ExtractionPass, args: Namespace,
                   attach: _AttachState, target: _AttachTarget) -> _Attempt:
     """Run daemon passes until the game exits, the user stops or the session is lost."""
     attach.attached = True

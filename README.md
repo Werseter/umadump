@@ -115,6 +115,11 @@ Each cache generation is retained once at the current observed log heading; this
 does not establish when a choice box was visible. Unavailable or replaced caches
 can be missed between polls.
 
+In watch and daemon modes, a read that catches the game mid-update is discarded,
+and the exports it affected are read again every 0.25 seconds until one succeeds
+or the next poll is due. This gives short-lived screens such as race results more
+chances to be captured without changing the poll interval.
+
 Polling can miss short-lived states, and starting midway through a career cannot
 recover earlier turns or discarded dialogue. The game's log buffer is bounded
 and is not restored by reloading a career. Newly observed entries record the turn
