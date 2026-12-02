@@ -17,7 +17,7 @@ from game_structs.single_mode import (FactorSelectInfoObject, PartsSingleModeRes
                                       WorkSingleModeEventChoiceRewardDictionaryEntry, WorkSingleModeHomeInfoObject)
 from game_structs.single_mode_scenarios import (WorkSingleModeScenarioFreeObject, WorkSingleModeScenarioLiveObject,
                                                 WorkSingleModeScenarioLivePerformanceDataObject,
-                                                WorkSingleModeScenarioTeamRaceObject)
+                                                WorkSingleModeScenarioTeamRaceObject, WorkSingleModeScenarioVenusObject)
 from game_structs.trained_chara import TrainedCharaDataObject
 from game_structs.ui import SceneManagerObject
 from game_structs.work_single_mode_chara import WorkSingleModeCharaDataObject
@@ -158,6 +158,26 @@ def _career_free_state_fingerprint(value: C_Ptr[WorkSingleModeScenarioFreeObject
     )
 
 
+def _career_venus_state_fingerprint(value: C_Ptr[WorkSingleModeScenarioVenusObject]) -> ExtractorFingerprint:
+    if not value:
+        return "scenario_venus", pointer_fingerprint(value)
+    fields = value.contents.fields
+    return (
+        "scenario_venus",
+        pointer_fingerprint(value),
+        object_array_fingerprint("spirits", fields.spiritInfoArray),
+        object_array_fingerprint("active_effects", fields.venusSpiritActiveEffectInfoArray),
+        object_array_fingerprint("goddesses", fields.venusCharaInfoArray),
+        object_array_fingerprint("command_spirits", fields.venusCharaCommandInfoArray),
+        object_array_fingerprint("race_history", fields.venusRaceHistoryArray),
+        object_pointer_fingerprint("race_start", fields.raceStartInfo),
+        ("race_scenario", fields.raceScenario.address),
+        object_pointer_fingerprint("race_condition", fields.venusRaceCondition),
+        ("live_item_id", fields.liveItemId),
+        object_pointer_fingerprint("race_reward", fields.raceRewardInfo),
+    )
+
+
 def _career_scenario_fingerprint(career: WorkSingleModeDataObject,
                                  chara: WorkSingleModeCharaDataObject) -> ExtractorFingerprint:
     fields = career.fields
@@ -182,6 +202,8 @@ def _career_scenario_fingerprint(career: WorkSingleModeDataObject,
             _career_free_change_parameter_fingerprint(fields.changeParameterInfo),
             _career_free_state_fingerprint(chara_fields.workScenarioFree),
         )
+    if scenario_id == SingleModeScenarioId.Venus:
+        return _career_venus_state_fingerprint(chara_fields.scenarioVenus)
     return "scenario_unsupported", scenario_id
 
 

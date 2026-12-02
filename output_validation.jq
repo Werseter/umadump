@@ -170,7 +170,9 @@ def career_load_api:
     .single_mode_load_common |= career_common_api |
     (.team_data_set | select(. != null)) |= career_team_api |
     # The client retains current win points, not the previous year's value.
-    (.free_data_set | select(. != null)) |= (.prev_win_points = 0);
+    (.free_data_set | select(. != null)) |= (.prev_win_points = 0) |
+    # same datamodel limitation like for regular career races in career_common_api
+    (.venus_data_set.race_start_info | objects | .race_horse_data[]?) |= career_race_horse_api;
 
 # ---------------------------------------------------------------------------
 # Independent Training (Idle Mode) exports

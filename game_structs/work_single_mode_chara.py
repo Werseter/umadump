@@ -9,7 +9,8 @@ from game_structs.enums import ProperGrade, RaceMotivation, RunningStyle, Traini
 from game_structs.obscured import ObscuredBool, ObscuredInt, ObscuredStringPtr
 from game_structs.single_mode_race import SingleModeRaceReserveContextObject, WorkSingleModeRaceDataObject
 from game_structs.single_mode_scenarios import (WorkSingleModeScenarioFreeObject, WorkSingleModeScenarioLiveObject,
-                                                WorkSingleModeScenarioTeamRaceObject, WorkSingleModeScenarioURAObject)
+                                                WorkSingleModeScenarioTeamRaceObject, WorkSingleModeScenarioURAObject,
+                                                WorkSingleModeScenarioVenusObject)
 from game_structs.skills import AcquiredSkillObject
 from il2cpp_structs import RuntimeIl2CppObject
 from schema_validation import register_runtime_validatable
@@ -142,6 +143,22 @@ class WorkSingleModeCharaDataSuccessionCharaInfoObject(CStructureDataclass):
 
 
 # ---------------------------------------------------------------------------
+# Gallop.WorkSingleModeCharaData.SkillUpgradeCondition
+# ---------------------------------------------------------------------------
+
+class WorkSingleModeCharaDataSkillUpgradeConditionFields(CStructureDataclass):
+    id: ObscuredInt
+    totalCount: ObscuredInt
+    currentCount: ObscuredInt
+
+
+@register_runtime_validatable('Gallop::WorkSingleModeCharaData.SkillUpgradeCondition')
+class WorkSingleModeCharaDataSkillUpgradeConditionObject(CStructureDataclass):
+    _il2cpp_obj: RuntimeIl2CppObject
+    fields: WorkSingleModeCharaDataSkillUpgradeConditionFields
+
+
+# ---------------------------------------------------------------------------
 # Gallop.WorkSingleModeCharaData
 # ---------------------------------------------------------------------------
 
@@ -211,13 +228,13 @@ class WorkSingleModeCharaDataFields(CStructureDataclass):
     scenarioProgress: ObscuredInt
     _ignored_8: C_UDeclPtr  # omitted: guestOutingInfoList
     race: C_Ptr[WorkSingleModeRaceDataObject]
-    _ignored_9: C_UDeclPtr  # omitted: skillUpgradeList
+    skillUpgradeList: C_Ptr[GenericList[C_Ptr[WorkSingleModeCharaDataSkillUpgradeConditionObject]]]
     workScenarioURA: C_Ptr[WorkSingleModeScenarioURAObject]
     teamRace: C_Ptr[WorkSingleModeScenarioTeamRaceObject]
     raceReserveContext: C_Ptr[SingleModeRaceReserveContextObject]
     workScenarioFree: C_Ptr[WorkSingleModeScenarioFreeObject]
     scenarioLive: C_Ptr[WorkSingleModeScenarioLiveObject]
-    _ignored_10: C_UDeclPtr  # omitted: scenarioVenus
+    scenarioVenus: C_Ptr[WorkSingleModeScenarioVenusObject]
 
 
 @register_runtime_validatable('Gallop::WorkSingleModeCharaData')

@@ -7,7 +7,7 @@ from ctypes_utils import ArrayType, CStructureDataclass, C_Bool, C_Enum, C_Int, 
 from game_structs.collections import GenericArrayPtr, GenericDictionary, GenericIntDictionaryEntry, GenericList
 from game_structs.enums import RoundResultType, SingleModeParameterType, TeamEditFlag, TeamParameterRank
 from game_structs.obscured import ObscuredInt, ObscuredStringPtr
-from game_structs.race import RaceHorseDataObject
+from game_structs.race import CharaRaceRewardObject, RaceHorseDataObject, SingleRaceStartInfoObject
 from game_structs.skills import SkillDataObject, SkillTipsObject
 from il2cpp_structs import RuntimeIl2CppObject
 from schema_validation import register_runtime_validatable
@@ -624,3 +624,123 @@ class WorkSingleModeScenarioURAFields(CStructureDataclass):
 class WorkSingleModeScenarioURAObject(CStructureDataclass):
     _il2cpp_obj: RuntimeIl2CppObject
     fields: WorkSingleModeScenarioURAFields
+
+
+# ---------------------------------------------------------------------------
+# Gallop.SingleModeVenusSpiritInfo
+# ---------------------------------------------------------------------------
+
+class SingleModeVenusSpiritInfoFields(CStructureDataclass):
+    spirit_num: C_Int[c_int32]
+    spirit_id: C_Int[c_int32]
+    effect_group_id: C_Int[c_int32]
+
+
+@register_runtime_validatable('Gallop::SingleModeVenusSpiritInfo')
+class SingleModeVenusSpiritInfoObject(CStructureDataclass):
+    _il2cpp_obj: RuntimeIl2CppObject
+    fields: SingleModeVenusSpiritInfoFields
+
+
+# ---------------------------------------------------------------------------
+# Gallop.SingleModeVenusActiveSpiritEffect
+# ---------------------------------------------------------------------------
+
+class SingleModeVenusActiveSpiritEffectFields(CStructureDataclass):
+    chara_id: C_Int[c_int32]
+    effect_group_id: C_Int[c_int32]
+    begin_turn: C_Int[c_int32]
+    end_turn: C_Int[c_int32]
+
+
+@register_runtime_validatable('Gallop::SingleModeVenusActiveSpiritEffect')
+class SingleModeVenusActiveSpiritEffectObject(CStructureDataclass):
+    _il2cpp_obj: RuntimeIl2CppObject
+    fields: SingleModeVenusActiveSpiritEffectFields
+
+
+# ---------------------------------------------------------------------------
+# Gallop.SingleModeVenusCharaInfo
+# ---------------------------------------------------------------------------
+
+class SingleModeVenusCharaInfoFields(CStructureDataclass):
+    chara_id: C_Int[c_int32]
+    venus_level: C_Int[c_int32]
+
+
+@register_runtime_validatable('Gallop::SingleModeVenusCharaInfo')
+class SingleModeVenusCharaInfoObject(CStructureDataclass):
+    _il2cpp_obj: RuntimeIl2CppObject
+    fields: SingleModeVenusCharaInfoFields
+
+
+# ---------------------------------------------------------------------------
+# Gallop.SingleModeVenusCharaCommandInfo
+# ---------------------------------------------------------------------------
+
+class SingleModeVenusCharaCommandInfoFields(CStructureDataclass):
+    command_type: C_Int[c_int32]
+    command_id: C_Int[c_int32]
+    spirit_id: C_Int[c_int32]
+    is_boost: C_Int[c_int32]
+
+
+@register_runtime_validatable('Gallop::SingleModeVenusCharaCommandInfo')
+class SingleModeVenusCharaCommandInfoObject(CStructureDataclass):
+    _il2cpp_obj: RuntimeIl2CppObject
+    fields: SingleModeVenusCharaCommandInfoFields
+
+
+# ---------------------------------------------------------------------------
+# Gallop.SingleModeVenusRaceHistory
+# ---------------------------------------------------------------------------
+
+class SingleModeVenusRaceHistoryFields(CStructureDataclass):
+    race_num: C_Int[c_int32]
+    turn: C_Int[c_int32]
+    result_rank: C_Int[c_int32]
+
+
+@register_runtime_validatable('Gallop::SingleModeVenusRaceHistory')
+class SingleModeVenusRaceHistoryObject(CStructureDataclass):
+    _il2cpp_obj: RuntimeIl2CppObject
+    fields: SingleModeVenusRaceHistoryFields
+
+
+# ---------------------------------------------------------------------------
+# Gallop.SingleModeRaceCondition
+# ---------------------------------------------------------------------------
+
+class SingleModeRaceConditionFields(CStructureDataclass):
+    program_id: C_Int[c_int32]
+    weather: C_Int[c_int32]
+    ground_condition: C_Int[c_int32]
+
+
+@register_runtime_validatable('Gallop::SingleModeRaceCondition')
+class SingleModeRaceConditionObject(CStructureDataclass):
+    _il2cpp_obj: RuntimeIl2CppObject
+    fields: SingleModeRaceConditionFields
+
+
+# ---------------------------------------------------------------------------
+# Gallop.WorkSingleModeScenarioVenus
+# ---------------------------------------------------------------------------
+
+class WorkSingleModeScenarioVenusFields(CStructureDataclass):
+    spiritInfoArray: GenericArrayPtr[C_Ptr[SingleModeVenusSpiritInfoObject]]
+    venusSpiritActiveEffectInfoArray: GenericArrayPtr[C_Ptr[SingleModeVenusActiveSpiritEffectObject]]
+    venusCharaInfoArray: GenericArrayPtr[C_Ptr[SingleModeVenusCharaInfoObject]]
+    venusCharaCommandInfoArray: GenericArrayPtr[C_Ptr[SingleModeVenusCharaCommandInfoObject]]
+    venusRaceHistoryArray: GenericArrayPtr[C_Ptr[SingleModeVenusRaceHistoryObject]]
+    raceStartInfo: C_Ptr[SingleRaceStartInfoObject]
+    raceScenario: ObscuredStringPtr
+    venusRaceCondition: C_Ptr[SingleModeRaceConditionObject]
+    liveItemId: C_Int[c_int32]
+    raceRewardInfo: C_Ptr[CharaRaceRewardObject]
+
+
+@register_runtime_validatable('Gallop::WorkSingleModeScenarioVenus')
+class WorkSingleModeScenarioVenusObject(CStructureDataclass):
+    _il2cpp_obj: RuntimeIl2CppObject
+    fields: WorkSingleModeScenarioVenusFields

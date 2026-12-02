@@ -7,12 +7,14 @@ from typing import Any, TYPE_CHECKING, TypeAlias
 from career_log import CareerChoiceObservation, CareerLogEntry, CareerLogObservation
 from ctypes_utils import C_Ptr
 from game_structs.collections import GenericArrayPtr, GenericDictionary, GenericList
-from game_structs.enums import (SingleModeCommandType, SingleModeLiveGainParameterType, SingleModeParameterType,
-                                SingleModePlayingState, SingleModeScenarioId, TEAM_RACE_PLAYING_STATES)
+from game_structs.enums import (BgSeason, SingleModeCommandType, SingleModeLiveGainParameterType,
+                                SingleModeParameterType, SingleModePlayingState, SingleModeScenarioId,
+                                TEAM_RACE_PLAYING_STATES)
 from game_structs.master_data import MasterSingleModeWinsSaddleSingleModeWinsSaddleObject
 from game_structs.obscured import ObscuredInt
 from game_structs.race import (CharaRaceRewardObject, RaceHorseDataObject, RaceHorseDataRaceResultObject,
-                               RaceRewardDataObject, RaceRewardSetDataObject, SingleRaceStartInfoObject)
+                               RaceInfoObject, RaceRewardDataObject, RaceRewardSetDataObject,
+                               SingleRaceStartInfoObject)
 from game_structs.single_mode import (FactorSelectInfoObject, SingleModeFactorSelectCommonObject,
                                       SingleModeLogSubstanceObject, WorkSingleModeDataEventInfoObject,
                                       WorkSingleModeDataLivePerformanceIncDecInfoDictionaryEntry,
@@ -22,10 +24,13 @@ from game_structs.single_mode import (FactorSelectInfoObject, SingleModeFactorSe
                                       WorkSingleModeEventChoiceRewardObject, WorkSingleModeHomeInfoObject)
 from game_structs.single_mode_scenarios import (SingleModeFreeCommandInfoObject, SingleModeFreeItemEffectObject,
                                                 SingleModeFreePickUpItemObject, SingleModeFreeUserItemObject,
-                                                SingleModeNpcTeamDataObject, SingleModeRivalRaceInfoObject,
-                                                SingleModeTeamEventEffectInfoObject, SingleModeTeamFrameOrderObject,
-                                                SingleModeTeamOpponentListObject, SingleModeTeamRaceCharaResultObject,
-                                                SingleModeTeamRaceHistoryObject, SingleModeTeamRandomInfoObject,
+                                                SingleModeNpcTeamDataObject, SingleModeRaceConditionObject,
+                                                SingleModeRivalRaceInfoObject, SingleModeTeamEventEffectInfoObject,
+                                                SingleModeTeamFrameOrderObject, SingleModeTeamOpponentListObject,
+                                                SingleModeTeamRaceCharaResultObject, SingleModeTeamRaceHistoryObject,
+                                                SingleModeTeamRandomInfoObject, SingleModeVenusActiveSpiritEffectObject,
+                                                SingleModeVenusCharaCommandInfoObject, SingleModeVenusCharaInfoObject,
+                                                SingleModeVenusRaceHistoryObject, SingleModeVenusSpiritInfoObject,
                                                 TeamSoulSkillDictionaryEntry, WorkSingleModeScenarioFreeNpcResultObject,
                                                 WorkSingleModeScenarioFreeTwinkleRaceNpcInfoObject,
                                                 WorkSingleModeScenarioFreeTwinkleRaceNpcResultObject,
@@ -41,6 +46,7 @@ from game_structs.trained_chara import RaceHistoryInfoObject
 from game_structs.work_single_mode_chara import (EquipSupportCardObject, WorkSingleModeCharaDataEvaluationObject,
                                                  WorkSingleModeCharaDataGroupOutingInfoObject,
                                                  WorkSingleModeCharaDataObject, WorkSingleModeCharaDataSkillTipsObject,
+                                                 WorkSingleModeCharaDataSkillUpgradeConditionObject,
                                                  WorkSingleModeCharaDataSuccessionFactorInfoObject)
 from schema_validation import TransientRuntimeValidationError
 from .common import decode_race_reward_item, decode_skill_data
@@ -119,6 +125,11 @@ def _decode_active_evaluation_info_entry(entry: WorkSingleModeCharaDataEvaluatio
             if group_outing_info_ptr
         ] if f.groupOutingInfoList else [],
     }
+
+
+def _decode_active_skill_upgrade_entry(entry: WorkSingleModeCharaDataSkillUpgradeConditionObject) -> dict[str, int]:
+    f = entry.fields
+    return {"condition_id": f.id.value, "total_count": f.totalCount.value, "current_count": f.currentCount.value}
 
 
 def _decode_active_training_levels(entry: WorkSingleModeCharaDataObject) -> dict[int, int]:
@@ -474,7 +485,10 @@ def _decode_active_chara_info(entry: WorkSingleModeCharaDataObject, *, turn: int
         "chara_effect_id_array": [chara_effect_id.value for chara_effect_id in f.charaEffectIdArray],
         "route_race_id_array": [route_race_id.value for route_race_id in f.routeRaceIdArray],
         "guest_outing_info_array": [],
-        "skill_upgrade_info_array": [],
+        "skill_upgrade_info_array": [
+            _decode_active_skill_upgrade_entry(condition.contents)
+            for condition in f.skillUpgradeList.contents if condition
+        ] if f.skillUpgradeList else [],
     }
 
 
@@ -508,18 +522,26 @@ def _decode_active_win_saddle_ids(value: WinsSaddleArrayPtr) -> list[int]:
     return [int(saddle.contents.fields.id) for saddle in value if saddle]
 
 
-def _decode_active_race_conditions(value: RaceConditionListPtr) -> list[dict[str, int]]:
+def _decode_active_race_conditions(value: RaceConditionListPtr, special_program_id: int = 0) -> list[dict[str, int]]:
     if not value:
         return []
+    conditions = (condition.contents.fields for condition in value.contents if condition)
+    # Grand Masters' client appends its special-race condition here, at program 0 until a race is announced.
+    # The API lists that condition only in venus_data_set, and no API response has a program 0 entry.
     return [
-        {
-            "program_id": condition.contents.fields.programId.value,
-            "weather": condition.contents.fields.weather.value,
-            "ground_condition": condition.contents.fields.groundCondition.value,
-        }
-        for condition in value.contents
-        if condition
+        {"program_id": program_id, "weather": fields.weather.value, "ground_condition": fields.groundCondition.value}
+        for fields in conditions
+        if (program_id := fields.programId.value) and program_id != special_program_id
     ]
+
+
+def _venus_special_race_program(chara: WorkSingleModeCharaDataObject) -> int:
+    """The program of the Grand Masters special-race condition the client holds, or 0."""
+    chara_fields = chara.fields
+    if chara_fields.scenarioId.value != SingleModeScenarioId.Venus or not (venus := chara_fields.scenarioVenus):
+        return 0
+    condition = venus.contents.fields.venusRaceCondition
+    return condition.contents.fields.program_id if condition else 0
 
 
 def _decode_active_effected_factor_array(value: SuccessionFactorInfoPtr) -> list[dict[str, Any]] | None:
@@ -1330,6 +1352,19 @@ def _decode_free_twinkle_race_result(value: WorkSingleModeScenarioFreeTwinkleRac
     }
 
 
+def _decode_active_home_bonus_commands(home_info: C_Ptr[WorkSingleModeHomeInfoObject]) -> list[dict[str, Any]]:
+    """Home commands with the scenario bonus the client applied to each, in a data set's command shape."""
+    command_info_array: list[dict[str, Any]] = []
+    for command_type, command in _iter_active_home_commands(home_info):
+        fields = command.fields
+        command_info_array.append({
+            "command_type": command_type,
+            "command_id": fields.commandId.value,
+            "params_inc_dec_info_array": _decode_active_params_inc_dec_info_array(fields.bonusParamIncDecInfoDic),
+        })
+    return command_info_array
+
+
 def _decode_active_free_command_info(career: WorkSingleModeDataObject,
                                      home_info: C_Ptr[WorkSingleModeHomeInfoObject]) -> list[dict[str, Any]]:
     change = career.fields.changeParameterInfo
@@ -1341,15 +1376,7 @@ def _decode_active_free_command_info(career: WorkSingleModeDataObject,
                 free_command_fields = entry.fields
                 current_commands[free_command_fields.command_type, free_command_fields.command_id] = entry
         return [_decode_free_command_info(entry) for entry in current_commands.values()]
-    command_info_array: list[dict[str, Any]] = []
-    for command_type, command in _iter_active_home_commands(home_info):
-        fields = command.fields
-        command_info_array.append({
-            "command_type": command_type,
-            "command_id": fields.commandId.value,
-            "params_inc_dec_info_array": _decode_active_params_inc_dec_info_array(fields.bonusParamIncDecInfoDic),
-        })
-    return command_info_array
+    return _decode_active_home_bonus_commands(home_info)
 
 
 def _decode_active_free_data_set(
@@ -1407,10 +1434,141 @@ def _decode_active_free_data_set(
     }
 
 
+def _decode_venus_spirit(value: SingleModeVenusSpiritInfoObject) -> dict[str, int]:
+    fields = value.fields
+    return {"spirit_num": fields.spirit_num, "spirit_id": fields.spirit_id, "effect_group_id": fields.effect_group_id}
+
+
+def _decode_venus_active_effect(value: SingleModeVenusActiveSpiritEffectObject) -> dict[str, int]:
+    fields = value.fields
+    return {
+        "chara_id": fields.chara_id,
+        "effect_group_id": fields.effect_group_id,
+        "begin_turn": fields.begin_turn,
+        "end_turn": fields.end_turn,
+    }
+
+
+def _decode_venus_chara(value: SingleModeVenusCharaInfoObject) -> dict[str, int]:
+    return {"chara_id": value.fields.chara_id, "venus_level": value.fields.venus_level}
+
+
+def _decode_venus_chara_command(value: SingleModeVenusCharaCommandInfoObject) -> dict[str, int]:
+    fields = value.fields
+    return {
+        "command_type": fields.command_type,
+        "command_id": fields.command_id,
+        "spirit_id": fields.spirit_id,
+        "is_boost": fields.is_boost,
+    }
+
+
+def _decode_venus_race_history(value: SingleModeVenusRaceHistoryObject) -> dict[str, int]:
+    fields = value.fields
+    return {"race_num": fields.race_num, "turn": fields.turn, "result_rank": fields.result_rank}
+
+
+def _decode_venus_race_condition(value: C_Ptr[SingleModeRaceConditionObject]) -> dict[str, int] | list[Any] | None:
+    if not value:
+        return None
+
+    fields = value.contents.fields
+    if not fields.program_id:
+        return []
+
+    return {"program_id": fields.program_id, "weather": fields.weather, "ground_condition": fields.ground_condition}
+
+
+def _decode_venus_race_start(value: C_Ptr[SingleRaceStartInfoObject], chara: WorkSingleModeCharaDataObject,
+                             history: RaceHistory,
+                             runtime: C_Ptr[RaceInfoObject] | None) -> dict[str, Any] | list[Any] | None:
+    """Decode the special race's start like a career race start."""
+    if not value:
+        return None
+
+    start = value.contents
+    fields = start.fields
+    if not fields.program_id and not fields.race_horse_data:
+        return []
+
+    season: int = BgSeason.Winter
+    if runtime:
+        race = runtime.contents.fields
+        if (race.singleRaceProgramId, race.randomSeed) == (fields.program_id, fields.random_seed):
+            season = race.season
+
+    return _decode_career_race_start(start, chara, history, season)
+
+
+VENUS_STORY_PARTNER_CHARA_IDS = {101: 9001, 102: 9002, 103: 9003, 104: 9004, 106: 9006, 108: 9008, 109: 9040}
+
+
+def _rebuild_venus_evaluation_info(chara: WorkSingleModeCharaDataObject) -> list[dict[str, int]]:
+    """Rebuild Grand Masters evaluation entries, which the client does not keep, from its evaluation targets."""
+    evaluations = chara.fields.evaluationList
+    if not evaluations:
+        return []
+
+    rebuilt: list[dict[str, int]] = []
+    for evaluation in evaluations.contents:
+        if not evaluation:
+            continue
+
+        target_id = evaluation.contents.fields.targetId.value
+        chara_id = VENUS_STORY_PARTNER_CHARA_IDS.get(target_id, 0)
+        rebuilt.append({"target_id": target_id, "chara_id": chara_id, "member_state": 1 if chara_id else 0})
+
+    return rebuilt
+
+
+def _decode_active_venus_data_set(
+        chara: WorkSingleModeCharaDataObject,
+        home_info: C_Ptr[WorkSingleModeHomeInfoObject],
+        history: RaceHistory,
+        runtime: C_Ptr[RaceInfoObject] | None,
+) -> dict[str, Any]:
+    """Return the ``venus_data_set`` shape from persistent Grand Masters state."""
+
+    chara_fields = chara.fields
+    if not (venus_state := chara_fields.scenarioVenus):
+        return {}
+
+    venus_fields = venus_state.contents.fields
+    return {
+        "command_info_array": _decode_active_home_bonus_commands(home_info),
+        "race_start_info": _decode_venus_race_start(venus_fields.raceStartInfo, chara, history, runtime),
+        "race_scenario": venus_fields.raceScenario.value_or(None),
+        "evaluation_info_array": _rebuild_venus_evaluation_info(chara),
+        "spirit_info_array": [
+            _decode_venus_spirit(spirit.contents) for spirit in venus_fields.spiritInfoArray if spirit
+        ] if venus_fields.spiritInfoArray else None,
+        "venus_spirit_active_effect_info_array": [
+            _decode_venus_active_effect(effect.contents)
+            for effect in venus_fields.venusSpiritActiveEffectInfoArray
+            if effect
+        ] if venus_fields.venusSpiritActiveEffectInfoArray else None,
+        "venus_chara_info_array": [
+            _decode_venus_chara(goddess.contents) for goddess in venus_fields.venusCharaInfoArray if goddess
+        ] if venus_fields.venusCharaInfoArray else None,
+        "venus_chara_command_info_array": [
+            _decode_venus_chara_command(command.contents)
+            for command in venus_fields.venusCharaCommandInfoArray
+            if command
+        ] if venus_fields.venusCharaCommandInfoArray else None,
+        "venus_race_condition": _decode_venus_race_condition(venus_fields.venusRaceCondition),
+        "venus_race_history_array": [
+            _decode_venus_race_history(race.contents) for race in venus_fields.venusRaceHistoryArray if race
+        ] if venus_fields.venusRaceHistoryArray else None,
+        "race_reward_info": _decode_career_race_reward(venus_fields.raceRewardInfo),
+        "live_item_id": venus_fields.liveItemId,
+    }
+
+
 def _decode_active_scenario_data_set(
         career: WorkSingleModeDataObject,
         chara: WorkSingleModeCharaDataObject,
         history: RaceHistory,
+        runtime: C_Ptr[RaceInfoObject] | None = None,
 ) -> dict[str, Any]:
     """Decode the one API scenario extension selected by the authoritative scenario ID."""
 
@@ -1426,6 +1584,8 @@ def _decode_active_scenario_data_set(
         return {"live_data_set": _decode_active_live_data_set(career, chara, career_fields.homeInfo)}
     if scenario_id == SingleModeScenarioId.Free:
         return {"free_data_set": _decode_active_free_data_set(career, chara, career_fields.homeInfo)}
+    if scenario_id == SingleModeScenarioId.Venus:
+        return {"venus_data_set": _decode_active_venus_data_set(chara, career_fields.homeInfo, history, runtime)}
     return {}
 
 
@@ -1614,7 +1774,8 @@ def decode_career_data(data: CareerDataExtractionData) -> dict[str, Any]:
                 playing_state=fields.playingState.value,
                 training_levels=training_levels,
         ),
-        "race_condition_array": _decode_active_race_conditions(fields.raceConditions),
+        "race_condition_array": _decode_active_race_conditions(
+                fields.raceConditions, _venus_special_race_program(chara)),
         "race_random_program_array": _decode_active_race_random_program_array(chara),
         "home_info": _decode_active_home_info(fields.homeInfo, training_levels),
         "unchecked_event_array": _decode_pending_events(career),
@@ -1631,5 +1792,5 @@ def decode_career_data(data: CareerDataExtractionData) -> dict[str, Any]:
     }
 
     payload = {"single_mode_load_common": common}
-    payload.update(_decode_active_scenario_data_set(career, chara, history))
+    payload.update(_decode_active_scenario_data_set(career, chara, history, data.race_info))
     return payload
