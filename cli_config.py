@@ -162,7 +162,8 @@ def _print_licenses() -> None:
     print(Path(__file__).with_name("LICENSE").read_text(encoding="utf-8"), end="")
 
 
-def parse_args(argv: list[str] | None = None, *, extractor_names: tuple[str, ...]) -> argparse.Namespace:
+def _build_parser(extractor_names: tuple[str, ...]) -> tuple[argparse.ArgumentParser, dict[argparse.Action, object]]:
+    """The command line, and its options that config.json saves, each with its default."""
     parser = argparse.ArgumentParser(
             description="Run from a live process or an offline minidump",
             epilog=f"Extractor names: {', '.join(extractor_names)}",
@@ -195,7 +196,48 @@ def parse_args(argv: list[str] | None = None, *, extractor_names: tuple[str, ...
                         choices=extractor_names, metavar="NAME", help="Disable an extractor for this run (repeatable)")
     parser.add_argument("--all-extractors", dest="extractor_overrides", action="append_const", const=None,
                         help="Enable all extractors for this run")
+    return parser, settings
 
+
+def _mode_settings(settings: dict[argparse.Action, object]) -> dict[str, dict[argparse.Action, object]]:
+    return {
+        "live": settings,
+        "minidump": {action: default for action, default in settings.items() if action.dest not in _LIVE_ONLY},
+    }
+
+
+def _load_section(path: Path, mode: str, settings: dict[argparse.Action, object],
+                  extractor_names: tuple[str, ...]) -> tuple[dict[str, object], dict[str, object], bool]:
+    """Read the config and one mode's section with missing settings added; say whether the file needs saving."""
+    config = _read_config(path)
+    section = config.setdefault(mode, {})
+    if not isinstance(section, dict):
+        raise ValueError(f"{mode} must be a JSON object")
+
+    mode_settings = _mode_settings(settings)
+    changed = _backfill_section(section, mode_settings[mode], extractor_names)
+    help_text = _config_help(config, mode_settings)
+    if config.get("_help") != help_text:
+        config["_help"] = help_text
+        changed = True
+
+    return config, section, changed
+
+
+def _saved_values(section: dict[str, object], settings: dict[argparse.Action, object],
+                  mode: str) -> dict[str, object]:
+    """The settings a run of this mode starts from, before any command-line override."""
+    values = {action.dest: default for action, default in settings.items()}
+    if mode == "minidump":
+        values["rerun_mode"] = "once"
+
+    values.update({action.dest: section[action.dest] for action in _mode_settings(settings)[mode]})
+    return values
+
+
+def parse_args(argv: list[str] | None = None, *, extractor_names: tuple[str, ...],
+               config_path: Path | None = None) -> argparse.Namespace:
+    parser, settings = _build_parser(extractor_names)
     cli = vars(parser.parse_args(argv))
     if cli.pop("licenses", False):
         _print_licenses()
@@ -203,29 +245,11 @@ def parse_args(argv: list[str] | None = None, *, extractor_names: tuple[str, ...
     overrides = cli.pop("extractor_overrides", [])
     minidump = cli.get("minidump")
     mode = "minidump" if minidump else "live"
-    mode_settings = {
-        "live": settings,
-        "minidump": {action: default for action, default in settings.items() if action.dest not in _LIVE_ONLY},
-    }
 
-    path = _config_path()
+    path = _config_path() if config_path is None else config_path
     try:
-        config = _read_config(path)
-        section = config.setdefault(mode, {})
-        if not isinstance(section, dict):
-            raise ValueError(f"{mode} must be a JSON object")
-
-        changed = _backfill_section(section, mode_settings[mode], extractor_names)
-        help_text = _config_help(config, mode_settings)
-        if config.get("_help") != help_text:
-            config["_help"] = help_text
-            changed = True
-
-        values = {action.dest: default for action, default in settings.items()}
-        if mode == "minidump":
-            values["rerun_mode"] = "once"
-
-        values.update({action.dest: section[action.dest] for action in mode_settings[mode]})
+        config, section, changed = _load_section(path, mode, settings, extractor_names)
+        values = _saved_values(section, settings, mode)
         values.update(cli)
         _validate_settings(values, mode)
         enabled = _enabled_extractors(section["extractors"], extractor_names, overrides)
