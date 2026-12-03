@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import platform
+import signal
 import sys
 import time
 from argparse import Namespace
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from pathlib import Path
-from typing import Any, Callable, Generic, Optional, Protocol, TypeVar
+from types import FrameType
+from typing import Any, Callable, Generic, Iterator, Optional, Protocol, TypeVar
 
 
 def _wait_for_exit() -> None:
@@ -243,6 +246,24 @@ class ExtractionPass(Protocol):
     def __call__(self, state: ExtractionRunState, only: Optional[frozenset[str]] = None) -> float: ...
 
 
+class _SignalStop:
+    """CLI-only stop flag. A signal can interrupt the same thread that is waiting, so it must not take a lock."""
+
+    requested = False
+
+    def is_set(self) -> bool:
+        return self.requested
+
+    def wait(self, timeout: float) -> bool:
+        # A returning signal handler does not interrupt sleep permanently. Bound stop latency without changing
+        # the polling deadline or waking the game reader to do extra work.
+        deadline = time.monotonic() + timeout
+        while not self.requested and (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(remaining, 0.25))
+
+        return self.requested
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -279,7 +300,10 @@ def _run_live_reload_loop(
         if response in {"q", "quit", "exit"}:
             return
         if response in {"d", "daemon"}:
-            _run_live_daemon_loop(mem, run_pass, poll_interval, state)
+            # The prompt needs the default Ctrl+C; its daemon stops after the current pass like the other modes.
+            stop = _SignalStop()
+            with _stop_on_signals(stop):
+                _run_live_daemon_loop(mem, run_pass, poll_interval, state, stop=stop)
             return
 
         pass_num += 1
@@ -341,8 +365,8 @@ def _run_live_daemon_loop(
         mem: MemoryReader,
         run_pass: ExtractionPass,
         poll_interval: float,
-        maybe_state: Optional[ExtractionRunState] = None) -> bool:
-    """Run extractors repeatedly; return whether the target exited rather than the user stopping.
+        maybe_state: Optional[ExtractionRunState] = None, *, stop: _SignalStop) -> bool:
+    """Run extractors repeatedly; return whether the target exited rather than ``stop`` being set.
 
     A pass whose root refresh hits a transient read is deferred. The game can unmap its runtime
     while shutting down before the process ends, so only a sustained failure of the regular passes
@@ -355,7 +379,7 @@ def _run_live_daemon_loop(
     recovery = _RecoveryRepolls(poll_interval)
     logger.info("Daemon mode started; polling every %.2fs, re-reading rejected extractors after %.2fs",
                 poll_interval, RECOVERY_POLL_INTERVAL)
-    while mem.is_alive():
+    while not stop.is_set() and mem.is_alive():
         retry = recovery.retry
         rejected: Optional[frozenset[str]] = None
         try:
@@ -382,11 +406,12 @@ def _run_live_daemon_loop(
                 logger.debug("Daemon extractor pass %d completed in %.2fs", pass_num, elapsed)
 
         pass_num += 1
-        try:
-            time.sleep(recovery.schedule(rejected))
-        except KeyboardInterrupt:
-            logger.info("Stopping daemon mode")
-            return False
+        if stop.wait(recovery.schedule(rejected)):
+            break
+
+    if stop.is_set():
+        logger.info("Stopping daemon mode")
+        return False
 
     logger.info("Target process has exited; stopping daemon mode")
     return True
@@ -477,6 +502,7 @@ class _AttachState:
     """The game process being attached to, kept across polls until it exits."""
 
     watch: bool  # otherwise daemon mode, which ends once its game is gone
+    stop: _SignalStop  # set to end the loop after the current pass or attach attempt
     target: Optional[_AttachTarget] = None
     attached: bool = False  # a session has run, so a missing game has exited rather than not started
 
@@ -550,7 +576,7 @@ def _run_attached(setup: RuntimeSetup, run_pass: ExtractionPass, args: Namespace
     """Run daemon passes until the game exits, the user stops or the session is lost."""
     attach.attached = True
     try:
-        exited = _run_live_daemon_loop(setup.mem, run_pass, args.poll_interval)
+        exited = _run_live_daemon_loop(setup.mem, run_pass, args.poll_interval, stop=attach.stop)
     except LiveSessionLostError as error:
         # Dropping the target makes the next poll a fresh bootstrap with its own startup grace.
         logger.warning("%s: %s; reattaching to %s", attach.label, error, target.describe())
@@ -587,7 +613,7 @@ def _run_live_attempt(args: Namespace, attach: _AttachState) -> _Attempt:
         return _run_attached(setup, run_pass, args, attach, target)
 
 
-def _run_live_watch_loop(args: Namespace) -> None:
+def _run_live_watch_loop(args: Namespace, stop: _SignalStop) -> None:
     """Attach whenever the game runs: watch mode waits for every launch, daemon mode ends with the first.
 
     Daemon mode waits for the game exactly like watch mode, so a launcher or Steam launch options
@@ -595,19 +621,43 @@ def _run_live_watch_loop(args: Namespace) -> None:
     """
     watch = args.rerun_mode == "watch"
     poll_interval = max(0.1, float(args.poll_interval))
-    attach = _AttachState(watch=watch)
+    attach = _AttachState(watch=watch, stop=stop)
     logger.info("%s started; waiting for the game (polling every %.2fs)", attach.label, poll_interval)
+    while not stop.is_set():
+        outcome = _run_live_attempt(args, attach)
+        if outcome is _Attempt.DONE:
+            return
+
+        if not watch and attach.attached and outcome is not _Attempt.WAITING:
+            if outcome is _Attempt.ABSENT:  # it exited while a lost session was being reattached
+                logger.info("Target process has exited; stopping daemon mode")
+            return
+
+        if outcome is _Attempt.EXITED:
+            logger.info("Watch mode: waiting for the game to reopen")
+
+        stop.wait(poll_interval)
+    logger.info("Stopping %s", attach.label.lower())
+
+
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
+
+@contextmanager
+def _stop_on_signals(stop: _SignalStop) -> Iterator[None]:
+    """Let the first stop signal end the run after the current pass, and a second one end it at once."""
+
+    def request_stop(_signum: int, _frame: FrameType | None) -> None:
+        if stop.requested:
+            raise KeyboardInterrupt
+        stop.requested = True
+
+    previous = [(number, signal.signal(number, request_stop)) for number in STOP_SIGNALS]
     try:
-        while (outcome := _run_live_attempt(args, attach)) is not _Attempt.DONE:
-            if not watch and attach.attached and outcome is not _Attempt.WAITING:
-                if outcome is _Attempt.ABSENT:  # it exited while a lost session was being reattached
-                    logger.info("Target process has exited; stopping daemon mode")
-                return
-            if outcome is _Attempt.EXITED:
-                logger.info("Watch mode: waiting for the game to reopen")
-            time.sleep(poll_interval)
-    except KeyboardInterrupt:
-        logger.info("Stopping %s", attach.label.lower())
+        yield
+    finally:
+        for number, handler in previous:
+            signal.signal(number, handler)
 
 
 def main() -> None:
@@ -632,19 +682,22 @@ def main() -> None:
     if not args.no_update_check:
         notify_if_update_available(CURRENT_VERSION)
 
-    if args.rerun_mode in ("watch", "daemon") and not args.validate_only:
-        try:
-            _run_live_watch_loop(args)
-        finally:
-            logger.info("Total time: %.2fs", time.perf_counter() - t_start)
-        return
+    stop = _SignalStop()
+    # The interactive prompt keeps the default Ctrl+C, which input() needs in order to return.
+    with nullcontext() if args.rerun_mode == "prompt" else _stop_on_signals(stop):
+        if args.rerun_mode in ("watch", "daemon") and not args.validate_only:
+            try:
+                _run_live_watch_loop(args, stop)
+            finally:
+                logger.info("Total time: %.2fs", time.perf_counter() - t_start)
+            return
 
-    setup = setup_memory(args.minidump, args.metadata_path)
-    with setup.mem:
-        try:
-            _run_session(setup, args)
-        finally:
-            logger.info("Total time: %.2fs", time.perf_counter() - t_start)
+        setup = setup_memory(args.minidump, args.metadata_path)
+        with setup.mem:
+            try:
+                _run_session(setup, args)
+            finally:
+                logger.info("Total time: %.2fs", time.perf_counter() - t_start)
     if args.minidump and not args.validate_only and sys.stdin.isatty():
         _wait_for_exit()
 
@@ -652,6 +705,9 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:  # a second stop signal, or Ctrl+C at the prompt
+        logger.info("Stopped at once")
+        raise SystemExit(130) from None
     except (RuntimeError, OSError, ValueError) as error:
         hint = ". Start the game and try again." if isinstance(error, ProcessLookupError) else ""
         logger.error("%s%s", error, hint)

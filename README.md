@@ -247,7 +247,7 @@ layout. Supply a matching file with `--metadata-path` if discovery fails.
 ## Usage
 
 Grab the latest release and start it. It waits for the game, saves data while you play, and keeps waiting for the
-next launch until you press Ctrl+C.
+next launch until you stop it. Upon receiving a termination signal, the app stops once the current pass finishes.
 
 Or you can use provided utility flags and minidump development modes. When running from source, no packages are
 needed, albeit 3.14+ Python version is required. For Minidump driven development, install optional `minidump` package.
