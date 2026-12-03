@@ -483,10 +483,7 @@ class MinidumpMemory(_ReadObservationMixin, _RegionChunkScanMixin):
                 span_end = int(span.end_virtual_address)
                 fetch_start, fetch_end = self._cache_fetch_bounds(span_start, span_end, cursor, end - cursor)
                 fetch_size = fetch_end - fetch_start
-                try:
-                    data = span.read(fetch_start, fetch_size, self._fh)
-                except Exception:
-                    raise
+                data = span.read(fetch_start, fetch_size, self._fh)
                 if len(data) <= cursor - fetch_start:
                     raise RuntimeError(f"0x{cursor:X} not covered by minidump read window")
                 self._cache.insert(fetch_start, fetch_start + len(data), data)

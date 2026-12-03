@@ -20,6 +20,11 @@ from il2cpp_structs import (Il2CppImageDefinition, Il2CppMethodDefinition, Runti
 from logger import logger
 from memory import MemoryReader, POINTER_SIZE
 
+_UNREADABLE = (RuntimeError, ValueError)
+"""What reading unmapped, changing or unpopulated memory raises; such a probe candidate is skipped.
+
+Denied access (PermissionError) and programming errors are not caught, so they surface."""
+
 TypeLookupKey: TypeAlias = tuple[str, tuple[str, ...]]
 
 
@@ -538,7 +543,7 @@ class Il2CppResolutionManager:
                 return None
             logger.info("Resolved %s::%s Il2CppClass through instance", namespace, class_name)
             return klass.static_fields_as(static_fields_type)
-        except Exception:
+        except _UNREADABLE:
             return None
 
     def static_fields_from_typeinfo_method[TStaticFields: StructOrSimple](
@@ -568,7 +573,7 @@ class Il2CppResolutionManager:
             candidate_class_vas = [global_va]
             try:
                 class_va = self.mem.read_pointer(global_va)
-            except Exception:
+            except _UNREADABLE:
                 pass
             else:
                 if class_va:
@@ -592,7 +597,7 @@ class Il2CppResolutionManager:
                     if not klass.static_fields:
                         return None
                     return klass.static_fields_as(static_fields_type)
-                except Exception:
+                except _UNREADABLE:
                     continue
         return None
 
