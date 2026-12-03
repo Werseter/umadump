@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from logger import logger
 from update_check import CURRENT_VERSION, GITHUB_REPOSITORY
 
 _LIVE_ONLY = {"rerun_mode", "poll_interval"}
@@ -28,6 +29,10 @@ class _ExtractorOverride(argparse.Action):
 def _config_path() -> Path:
     entry = sys.executable if getattr(sys, "frozen", False) else __file__
     return Path(entry).resolve().with_name("config.json")
+
+
+def config_file_path() -> Path:
+    return _config_path()
 
 
 def log_file_path() -> Path:
@@ -235,6 +240,66 @@ def _saved_values(section: dict[str, object], settings: dict[argparse.Action, ob
     return values
 
 
+def load_live_settings(path: Path, extractor_names: tuple[str, ...]) -> dict[str, object]:
+    """The saved live settings with defaults added, checked as a run checks them; relative paths stay as saved."""
+    _, settings = _build_parser(extractor_names)
+    try:
+        _, section, _ = _load_section(path, "live", settings, extractor_names)
+        _validate_settings(_saved_values(section, settings, "live"), "live")
+        _enabled_extractors(section["extractors"], extractor_names, [])
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"{path} (live): {exc}") from exc
+
+    return section
+
+
+def _run_arguments(
+        path: Path, mode: str, values: dict[str, object], switches: object, extractor_names: tuple[str, ...],
+        cli: dict[str, object], overrides: list[tuple[str, bool] | None], *, allow_empty: bool = False,
+) -> argparse.Namespace:
+    """Apply CLI overrides and resolve saved paths relative to their config, not the working directory."""
+    values.update(cli)
+    _validate_settings(values, mode)
+    enabled = _enabled_extractors(switches, extractor_names, overrides)
+    if not enabled and not (values["validate_only"] or allow_empty):
+        raise ValueError("no extractors enabled; use --extractor NAME or --all-extractors")
+
+    for key in ("metadata_path", "output_dir"):
+        if key not in cli and (saved_path := values[key]):
+            assert isinstance(saved_path, str)
+            values[key] = str(path.parent / saved_path)
+
+    values["minidump"] = cli.get("minidump")
+    values["enabled_extractors"] = enabled
+    return argparse.Namespace(**values)
+
+
+def save_live_settings(path: Path, extractor_names: tuple[str, ...], changes: dict[str, object], *,
+                       start: bool = False) -> argparse.Namespace:
+    """Validate the edited section once; Start can run unchanged settings even on read-only media."""
+    _, settings = _build_parser(extractor_names)
+    try:
+        config, section, backfilled = _load_section(path, "live", settings, extractor_names)
+        edited = any(section.get(key) != value for key, value in changes.items())
+        section.update(changes)
+        values = _saved_values(section, settings, "live")
+        args = _run_arguments(path, "live", values, section["extractors"], extractor_names, {}, [], allow_empty=True)
+        if start and not args.enabled_extractors:
+            raise ValueError("no extractors enabled; select at least one to start")
+
+        if edited or backfilled:
+            try:
+                _write_config(path, config)
+            except OSError as exc:
+                if edited or not start:
+                    raise
+                logger.warning("Could not save config defaults to %s: %s", path, exc)
+
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"{path} (live): {exc}") from exc
+    return args
+
+
 def parse_args(argv: list[str] | None = None, *, extractor_names: tuple[str, ...],
                config_path: Path | None = None) -> argparse.Namespace:
     parser, settings = _build_parser(extractor_names)
@@ -250,17 +315,7 @@ def parse_args(argv: list[str] | None = None, *, extractor_names: tuple[str, ...
     try:
         config, section, changed = _load_section(path, mode, settings, extractor_names)
         values = _saved_values(section, settings, mode)
-        values.update(cli)
-        _validate_settings(values, mode)
-        enabled = _enabled_extractors(section["extractors"], extractor_names, overrides)
-        if not enabled and not values["validate_only"]:
-            raise ValueError("no extractors enabled; use --extractor NAME or --all-extractors")
-
-        for key in ("metadata_path", "output_dir"):
-            if key not in cli and (saved_path := values[key]):
-                assert isinstance(saved_path, str)
-                values[key] = str(path.parent / saved_path)
-
+        args = _run_arguments(path, mode, values, section["extractors"], extractor_names, cli, overrides)
     except (OSError, ValueError) as exc:
         raise ConfigError(f"{path} ({mode}): {exc}") from exc
 
@@ -270,6 +325,4 @@ def parse_args(argv: list[str] | None = None, *, extractor_names: tuple[str, ...
         except (OSError, UnicodeError) as exc:
             print(f"WARNING: Could not save config {path}: {exc}", file=sys.stderr)
 
-    values["minidump"] = minidump
-    values["enabled_extractors"] = enabled
-    return argparse.Namespace(**values)
+    return args

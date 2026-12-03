@@ -5,7 +5,7 @@ The update check is intentionally best-effort:
 - it uses a short network timeout,
 - treats GitHub/API failures as non-fatal,
 - compares the embedded local version string against published GitHub release tags,
-- and logs a warning when a newer release exists.
+- and logs a newer release as a warning that carries it, so frontends can alert on it.
 
 Automatic in-place updates are not implemented here because ``umadump`` may be run
 either from source or as a bundled executable, which implies different upgrade flows.
@@ -230,7 +230,7 @@ def check_for_updates(current_version: str = CURRENT_VERSION) -> Optional[Update
 
 
 def notify_if_update_available(current_version: str = CURRENT_VERSION) -> None:
-    """Log the update check's outcome; a newer release is a warning."""
+    """Log the update check's outcome. A newer release is a warning whose record carries it as ``update``."""
 
     try:
         update = check_for_updates(current_version=current_version)
@@ -242,4 +242,4 @@ def notify_if_update_available(current_version: str = CURRENT_VERSION) -> None:
         return
 
     logger.warning("Update available: %s (running %s); release page %s", update.latest_version,
-                   update.current_version, update.release_page_url)
+                   update.current_version, update.release_page_url, extra={"update": update})

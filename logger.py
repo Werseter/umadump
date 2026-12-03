@@ -14,18 +14,19 @@ LOG_FILE_MAX_BYTES = 5 * 1024 * 1024
 """Size past which umadump.log is set aside as umadump.log.1 when umadump starts."""
 
 
-def configure_logging(verbose: bool, log_path: Optional[Path] = None) -> Optional[Path]:
-    """Log to stdout and, when ``log_path`` is given, everything with timestamps to that file.
+def configure_logging(verbose: bool, log_path: Optional[Path] = None, *,
+                      display_handler: Optional[logging.Handler] = None) -> Optional[Path]:
+    """Log to the console or the supplied display handler, plus the optional debug file.
 
-    The console shows DEBUG only when verbose; the file always records DEBUG for bug reports.
+    The display shows DEBUG only when verbose; the file always records DEBUG for bug reports.
     Returns the log file in use, or None when there is none.
     """
     close_log_file()
     logger.handlers.clear()
-    console = logging.StreamHandler(sys.stdout)
-    console.setLevel(logging.DEBUG if verbose else logging.INFO)
-    console.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
-    logger.addHandler(console)
+    display = logging.StreamHandler(sys.stdout) if display_handler is None else display_handler
+    display.setLevel(logging.DEBUG if verbose else logging.INFO)
+    display.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    logger.addHandler(display)
     logger.setLevel(logging.DEBUG)
     logger.propagate = False
     if log_path is None:
@@ -34,7 +35,7 @@ def configure_logging(verbose: bool, log_path: Optional[Path] = None) -> Optiona
     try:
         file_handler = logging.FileHandler(log_path, encoding="utf-8")
     except OSError as error:
-        logger.warning("Cannot write %s; logging to the console only: %s", log_path, error)
+        logger.warning("Cannot write %s; continuing without the debug log file: %s", log_path, error)
         return None
     file_handler.setFormatter(logging.Formatter("%(asctime)s.%(msecs)03d %(levelname)s: %(message)s",
                                                 "%Y-%m-%d %H:%M:%S"))

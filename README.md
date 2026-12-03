@@ -278,6 +278,12 @@ python main.py --validate-only
 python main.py --no-update-check
 ```
 
+### Desktop window
+
+Run with `umadump-gui.exe` or `python gui.py` from source. The window reads and saves the same `config.json`
+as `main.py`. Stop, or closing the window, lets the current pass or attach attempt finish first. When a newer release is
+out, the window also shows an alert.
+
 ### Save your preferences
 
 On first run, umadump creates `config.json` next to the executable (or next to
@@ -323,7 +329,8 @@ Attach it when you report a problem.
   `2.0.0-alpha`) also consider newer prerelease tags such as beta/rc builds and the final
   stable release.
 - If a newer applicable release tag is available, the tool logs a warning with a link to that release's
-  page. The warning also goes to `umadump.log`.
+  page, which offers both executables and the source. The warning also goes to `umadump.log`, and the
+  desktop window shows it as an alert.
 - Network/API failures do **not** stop the dump process; the check is purely informative.
 
 ---

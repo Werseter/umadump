@@ -11,24 +11,13 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from pathlib import Path
+from threading import Event
 from types import FrameType
 from typing import Any, Callable, Generic, Iterator, Optional, Protocol, TypeVar
 
+from startup import require_supported_python, wait_for_exit as _wait_for_exit
 
-def _wait_for_exit() -> None:
-    try:
-        input("Press Enter to exit...")
-    except (EOFError, KeyboardInterrupt):
-        pass
-
-
-# Keep this entry module parseable on older Python so the version check can run
-# before importing application modules that require Python 3.14.
-if sys.version_info < (3, 14):
-    print(f"ERROR: umadump requires Python 3.14 or newer (running {sys.version.split()[0]}).")
-    if __name__ == "__main__":
-        _wait_for_exit()
-    raise SystemExit(1)
+require_supported_python(prompt=__name__ == "__main__")
 
 from career_archive import CAREER_ARCHIVE_OUTPUT_FOLDER, write_career_archive_snapshot
 from career_log import CareerLogManager
@@ -264,6 +253,9 @@ class _SignalStop:
         return self.requested
 
 
+StopRequest = _SignalStop | Event
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -365,7 +357,7 @@ def _run_live_daemon_loop(
         mem: MemoryReader,
         run_pass: ExtractionPass,
         poll_interval: float,
-        maybe_state: Optional[ExtractionRunState] = None, *, stop: _SignalStop) -> bool:
+        maybe_state: Optional[ExtractionRunState] = None, *, stop: StopRequest) -> bool:
     """Run extractors repeatedly; return whether the target exited rather than ``stop`` being set.
 
     A pass whose root refresh hits a transient read is deferred. The game can unmap its runtime
@@ -450,8 +442,14 @@ def _prepare_run_pass(setup: RuntimeSetup, args: Namespace, *, wait_for_runtime:
     return run_pass
 
 
+def _reset_process_state() -> None:
+    RuntimeValidatableIl2CppClassManager.reset_runtime_handles()
+    CareerLogManager.reset_session()
+
+
 def _run_session(setup: RuntimeSetup, args: Namespace) -> None:
     """Run a single pass or the prompt on a game that is already running, or on a minidump."""
+    _reset_process_state()
     run_pass = _prepare_run_pass(setup, args)
     if run_pass is None:
         return
@@ -502,7 +500,7 @@ class _AttachState:
     """The game process being attached to, kept across polls until it exits."""
 
     watch: bool  # otherwise daemon mode, which ends once its game is gone
-    stop: _SignalStop  # set to end the loop after the current pass or attach attempt
+    stop: StopRequest  # set to end the loop after the current pass or attach attempt
     target: Optional[_AttachTarget] = None
     attached: bool = False  # a session has run, so a missing game has exited rather than not started
 
@@ -554,8 +552,7 @@ def _open_game(attach: _AttachState) -> LiveMemoryReader | _Attempt:
 def _bootstrap(setup: RuntimeSetup, args: Namespace, attach: _AttachState,
                target: _AttachTarget) -> ExtractionPass | _Attempt:
     """Bootstrap the opened game into an extraction pass, or say why polling continues."""
-    RuntimeValidatableIl2CppClassManager.reset_runtime_handles()
-    CareerLogManager.reset_session()
+    _reset_process_state()
     try:
         # The protected image unpacks while starting; keep retrying in-memory discovery first.
         run_pass = _prepare_run_pass(setup, args, wait_for_runtime=True, allow_metadata_fallback=target.grace_expired)
@@ -613,7 +610,7 @@ def _run_live_attempt(args: Namespace, attach: _AttachState) -> _Attempt:
         return _run_attached(setup, run_pass, args, attach, target)
 
 
-def _run_live_watch_loop(args: Namespace, stop: _SignalStop) -> None:
+def _run_live_watch_loop(args: Namespace, stop: StopRequest) -> None:
     """Attach whenever the game runs: watch mode waits for every launch, daemon mode ends with the first.
 
     Daemon mode waits for the game exactly like watch mode, so a launcher or Steam launch options
@@ -643,6 +640,43 @@ def _run_live_watch_loop(args: Namespace, stop: _SignalStop) -> None:
     logger.info("Stopping %s", attach.label.lower())
 
 
+def run_session(args: Namespace, log_file: Optional[Path], stop: StopRequest) -> None:
+    """Run the selected extraction mode after the frontend has configured logging.
+
+    Setting ``stop`` ends watch and daemon modes after the current pass or attach attempt.
+    """
+    t_start = time.perf_counter()
+
+    logger.info("umadump %s", CURRENT_VERSION)
+    if log_file is not None:
+        logger.info("Debug log: %s", log_file)
+
+    logger.info("Python %s on %s; rerun mode %s, poll interval %ss; working folder %s, output folder %s",
+                platform.python_version(), platform.platform(), args.rerun_mode, args.poll_interval, Path.cwd(),
+                args.output_dir or "the working folder")
+
+    if not args.no_update_check:
+        notify_if_update_available(CURRENT_VERSION)
+
+    if args.rerun_mode in ("watch", "daemon") and not args.validate_only:
+        try:
+            _run_live_watch_loop(args, stop)
+        finally:
+            logger.info("Total time: %.2fs", time.perf_counter() - t_start)
+        return
+
+    if stop.is_set():  # stopped during the startup update check, before this pass began
+        logger.info("Stopped before extraction")
+        return
+
+    setup = setup_memory(args.minidump, args.metadata_path)
+    with setup.mem:
+        try:
+            _run_session(setup, args)
+        finally:
+            logger.info("Total time: %.2fs", time.perf_counter() - t_start)
+
+
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 
@@ -663,6 +697,12 @@ def _stop_on_signals(stop: _SignalStop) -> Iterator[None]:
             signal.signal(number, handler)
 
 
+def describe_error(error: BaseException) -> str:
+    """One line for the user about an error that ended the run."""
+    hint = ". Start the game and try again." if isinstance(error, ProcessLookupError) else ""
+    return f"{error}{hint}"
+
+
 def main() -> None:
     extractor_names = tuple(extractor.name for extractor in EXTRACTORS)
     try:
@@ -674,33 +714,10 @@ def main() -> None:
         raise SystemExit(2) from None
 
     log_file = configure_logging(args.verbose, log_file_path())
-    t_start = time.perf_counter()
-
-    logger.info("umadump %s", CURRENT_VERSION)
-    if log_file is not None:
-        logger.info("Debug log: %s", log_file)
-    logger.info("Python %s on %s; rerun mode %s, poll interval %ss; working folder %s, output folder %s",
-                platform.python_version(), platform.platform(), args.rerun_mode, args.poll_interval, Path.cwd(),
-                args.output_dir or "the working folder")
-    if not args.no_update_check:
-        notify_if_update_available(CURRENT_VERSION)
-
     stop = _SignalStop()
     # The interactive prompt keeps the default Ctrl+C, which input() needs in order to return.
     with nullcontext() if args.rerun_mode == "prompt" else _stop_on_signals(stop):
-        if args.rerun_mode in ("watch", "daemon") and not args.validate_only:
-            try:
-                _run_live_watch_loop(args, stop)
-            finally:
-                logger.info("Total time: %.2fs", time.perf_counter() - t_start)
-            return
-
-        setup = setup_memory(args.minidump, args.metadata_path)
-        with setup.mem:
-            try:
-                _run_session(setup, args)
-            finally:
-                logger.info("Total time: %.2fs", time.perf_counter() - t_start)
+        run_session(args, log_file, stop)
     if args.minidump and not args.validate_only and sys.stdin.isatty():
         _wait_for_exit()
 
@@ -712,8 +729,7 @@ if __name__ == "__main__":
         logger.info("Stopped at once")
         raise SystemExit(130) from None
     except (RuntimeError, OSError, ValueError) as error:
-        hint = ". Start the game and try again." if isinstance(error, ProcessLookupError) else ""
-        logger.error("%s%s", error, hint)
+        logger.error("%s", describe_error(error))
         logger.debug("Exception details:", exc_info=True)
         if sys.stdin.isatty():
             _wait_for_exit()
