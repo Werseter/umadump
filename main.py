@@ -626,9 +626,9 @@ def main() -> None:
     logger.info("umadump %s", CURRENT_VERSION)
     if log_file is not None:
         logger.info("Debug log: %s", log_file)
-    logger.debug("Python %s on %s; rerun mode %s, poll interval %ss; working folder %s, output folder %s",
-                 platform.python_version(), platform.platform(), args.rerun_mode, args.poll_interval, Path.cwd(),
-                 args.output_dir or "the working folder")
+    logger.info("Python %s on %s; rerun mode %s, poll interval %ss; working folder %s, output folder %s",
+                platform.python_version(), platform.platform(), args.rerun_mode, args.poll_interval, Path.cwd(),
+                args.output_dir or "the working folder")
     if not args.no_update_check:
         notify_if_update_available(CURRENT_VERSION)
 
