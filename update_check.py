@@ -5,7 +5,7 @@ The update check is intentionally best-effort:
 - it uses a short network timeout,
 - treats GitHub/API failures as non-fatal,
 - compares the embedded local version string against published GitHub release tags,
-- and returns a ready-to-print notification payload when a newer release exists.
+- and logs a warning when a newer release exists.
 
 Automatic in-place updates are not implemented here because ``umadump`` may be run
 either from source or as a bundled executable, which implies different upgrade flows.
@@ -15,17 +15,17 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 from dataclasses import dataclass
+from http.client import HTTPException
 from itertools import zip_longest
 from typing import Optional
-from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+from logger import logger
 
 CURRENT_VERSION = "2.13.0"
 GITHUB_REPOSITORY = "Werseter/umadump"
 RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases?per_page=20"
-LATEST_RELEASE_PAGE_URL = f"https://github.com/{GITHUB_REPOSITORY}/releases/latest"
 HTTP_USER_AGENT = f"umadump/{CURRENT_VERSION} (+https://github.com/{GITHUB_REPOSITORY})"
 DEFAULT_TIMEOUT_SECONDS = 2.5
 
@@ -35,12 +35,8 @@ _VERSION_RE = re.compile(
 )
 
 
-@dataclass(frozen=True)
-class ReleaseAsset:
-    """Downloadable asset published with a GitHub release."""
-
-    name: str
-    browser_download_url: str
+class UpdateCheckError(RuntimeError):
+    """The published GitHub releases could not be read."""
 
 
 @dataclass(frozen=True)
@@ -50,7 +46,6 @@ class ReleaseInfo:
     tag_name: str
     html_url: str
     prerelease: bool
-    assets: tuple[ReleaseAsset, ...]
 
 
 @dataclass(frozen=True)
@@ -60,7 +55,6 @@ class UpdateCheckResult:
     current_version: str
     latest_version: str
     release_page_url: str
-    download_url: str
 
 
 @dataclass(frozen=True)
@@ -144,24 +138,6 @@ def is_newer_version(candidate_version: str, current_version: str) -> bool:
     return compare_versions(candidate_version, current_version) > 0
 
 
-def _release_assets_from_payload(payload: dict[str, object]) -> tuple[ReleaseAsset, ...]:
-    """Extract typed asset metadata from a GitHub release payload."""
-
-    assets_raw = payload.get("assets")
-    if not isinstance(assets_raw, list):
-        return ()
-
-    assets: list[ReleaseAsset] = []
-    for asset in assets_raw:
-        if not isinstance(asset, dict):
-            continue
-        name = asset.get("name")
-        browser_download_url = asset.get("browser_download_url")
-        if isinstance(name, str) and isinstance(browser_download_url, str):
-            assets.append(ReleaseAsset(name=name, browser_download_url=browser_download_url))
-    return tuple(assets)
-
-
 def _release_info_from_payload(payload: dict[str, object]) -> Optional[ReleaseInfo]:
     """Parse a single GitHub release object into ``ReleaseInfo``."""
 
@@ -174,16 +150,11 @@ def _release_info_from_payload(payload: dict[str, object]) -> Optional[ReleaseIn
     if not isinstance(tag_name, str) or not isinstance(html_url, str) or not isinstance(prerelease, bool):
         return None
 
-    return ReleaseInfo(
-            tag_name=tag_name,
-            html_url=html_url,
-            prerelease=prerelease,
-            assets=_release_assets_from_payload(payload),
-    )
+    return ReleaseInfo(tag_name=tag_name, html_url=html_url, prerelease=prerelease)
 
 
 def fetch_available_releases(timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS) -> tuple[ReleaseInfo, ...]:
-    """Fetch published GitHub releases, including prereleases, returning an empty tuple on failure."""
+    """Fetch published GitHub releases, including prereleases; raise ``UpdateCheckError`` when they are unreadable."""
 
     request = Request(
             RELEASES_API_URL,
@@ -195,11 +166,11 @@ def fetch_available_releases(timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS) -
     try:
         with urlopen(request, timeout=timeout_seconds) as response:
             payload = json.loads(response.read().decode("utf-8"))
-    except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError):
-        return ()
+    except (OSError, HTTPException, ValueError) as error:
+        raise UpdateCheckError(str(error)) from error
 
     if not isinstance(payload, list):
-        return ()
+        raise UpdateCheckError("the releases API did not return a list")
 
     releases: list[ReleaseInfo] = []
     for item in payload:
@@ -244,18 +215,6 @@ def fetch_latest_release(current_version: str = CURRENT_VERSION,
     return select_newer_release(current_version, fetch_available_releases(timeout_seconds=timeout_seconds))
 
 
-def _select_download_url(release: ReleaseInfo) -> str:
-    """Pick the most useful update link for the current runtime form."""
-
-    if getattr(sys, "frozen", False):
-        for asset in release.assets:
-            if asset.name.lower().endswith(".exe"):
-                return asset.browser_download_url
-        if release.assets:
-            return release.assets[0].browser_download_url
-    return release.html_url
-
-
 def check_for_updates(current_version: str = CURRENT_VERSION) -> Optional[UpdateCheckResult]:
     """Compare the embedded version string against applicable GitHub releases."""
 
@@ -267,22 +226,20 @@ def check_for_updates(current_version: str = CURRENT_VERSION) -> Optional[Update
             current_version=current_version,
             latest_version=release.tag_name,
             release_page_url=release.html_url,
-            download_url=_select_download_url(release),
     )
 
 
 def notify_if_update_available(current_version: str = CURRENT_VERSION) -> None:
-    """Print a startup notice when a newer GitHub release is available."""
+    """Log the update check's outcome; a newer release is a warning."""
 
-    update = check_for_updates(current_version=current_version)
+    try:
+        update = check_for_updates(current_version=current_version)
+    except UpdateCheckError as error:
+        logger.info("Update check failed: %s", error)
+        return
     if update is None:
+        logger.info("Update check: %s is the newest release", current_version)
         return
 
-    print()
-    print("=" * 72)
-    print(f"Update available: {update.latest_version} (current: {update.current_version})")
-    print(f"Release page: {update.release_page_url}")
-    if update.download_url != update.release_page_url:
-        print(f"Direct download: {update.download_url}")
-    print("=" * 72)
-    print()
+    logger.warning("Update available: %s (running %s); release page %s", update.latest_version,
+                   update.current_version, update.release_page_url)

@@ -636,6 +636,9 @@ def _run_live_watch_loop(args: Namespace, stop: _SignalStop) -> None:
         if outcome is _Attempt.EXITED:
             logger.info("Watch mode: waiting for the game to reopen")
 
+            if not args.no_update_check:
+                notify_if_update_available(CURRENT_VERSION)
+
         stop.wait(poll_interval)
     logger.info("Stopping %s", attach.label.lower())
 

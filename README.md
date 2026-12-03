@@ -322,8 +322,8 @@ Attach it when you report a problem.
 - Stable builds check for newer stable releases. Prerelease builds (for example
   `2.0.0-alpha`) also consider newer prerelease tags such as beta/rc builds and the final
   stable release.
-- If a newer applicable release tag is available, the tool prints the release page link
-  and, for a bundled executable build, prefers a direct `.exe` asset link when one exists.
+- If a newer applicable release tag is available, the tool logs a warning with a link to that release's
+  page. The warning also goes to `umadump.log`.
 - Network/API failures do **not** stop the dump process; the check is purely informative.
 
 ---
