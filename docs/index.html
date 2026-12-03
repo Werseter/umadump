@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Export Uma collections, race replays, and career archives as JSON. Run once or leave umadump open while you play.">
+    <meta name="description" content="Export your Uma collection, veterans, careers and race replays as JSON for community tools. Use the desktop window or the console; umadump waits for the game and saves while you play.">
     <meta name="theme-color" content="#11121b">
     <title>umadump — A small exporter for Uma data</title>
     <link rel="stylesheet" href="styles.css">
@@ -17,8 +17,9 @@
           <span>umadump</span>
         </a>
         <nav aria-label="Primary navigation">
-          <a href="#tools">Community tools</a>
+          <a href="#window">Desktop window</a>
           <a href="#careers">Careers</a>
+          <a href="#tools">Community tools</a>
           <a href="#gacha-history">Gacha history</a>
           <a href="#quick-start">Quick start</a>
           <a href="https://github.com/Werseter/umadump" target="_blank" rel="noreferrer">GitHub <span aria-hidden="true">↗</span></a>
@@ -32,7 +33,7 @@
           <div class="hero-copy">
             <h1>A simple Uma data extractor</h1>
             <p class="hero-lede">
-              umadump reads available game data and writes JSON files for compatible community tools. Run it once for a snapshot, or leave daemon mode open to update files while you play.
+              umadump reads your game data while you play and saves it as JSON that community tools can open: your collection, veterans, careers and race replays. Start it once; it waits for the game and keeps your files current.
             </p>
             <div class="hero-actions">
               <a class="button button-primary" href="https://github.com/Werseter/umadump/releases/latest" target="_blank" rel="noreferrer">
@@ -42,7 +43,84 @@
                 Read the README <span aria-hidden="true">↗</span>
               </a>
             </div>
-            <p class="hero-note">Use it with a live game or a prepared minidump.</p>
+            <p class="hero-note">Each release has a desktop window and a console version; pick whichever you prefer.</p>
+          </div>
+          <figure class="hero-shot">
+            <img src="assets/umadump-window.webp" width="1072" height="704" alt="The umadump desktop window in dark mode, with the live log beside the run mode, poll interval, output folder and export switches" decoding="async">
+            <figcaption>The desktop window during a run.</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="run-options section" id="window" aria-labelledby="window-heading">
+        <div class="shell">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">Desktop window · New</p>
+              <h2 id="window-heading">A window or a console.</h2>
+            </div>
+            <p>Both versions read the same game data. Kept in one folder, they share <code>config.json</code>, so your settings carry over if you switch.</p>
+          </div>
+
+          <div class="run-grid">
+            <article class="run-card run-card-window">
+              <p class="tool-kicker">Desktop window</p>
+              <h3><code>umadump-gui.exe</code></h3>
+              <ul>
+                <li>The live log sits beside the settings: run mode, poll interval, output folder and a switch for each export.</li>
+                <li>Start and Stop buttons. Stop, or closing the window, lets the current pass finish and never closes the game.</li>
+                <li>A pop-up tells you when a new release is out.</li>
+                <li>Follows the Windows light or dark app setting.</li>
+              </ul>
+            </article>
+            <article class="run-card run-card-console">
+              <p class="tool-kicker">Console</p>
+              <h3><code>umadump.exe</code></h3>
+              <ul>
+                <li>Starts in watch mode: it waits for the game, saves while you play, then waits for the next launch.</li>
+                <li>Ctrl+C stops after the current pass; press it again to stop at once.</li>
+                <li>Fits Steam launch options, scripts and services.</li>
+                <li>Command-line options for one-off runs; <code>--help</code> lists them.</li>
+              </ul>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="careers section" id="careers" aria-labelledby="careers-heading">
+        <div class="shell career-layout">
+          <div class="career-copy">
+            <p class="eyebrow">Careers</p>
+            <h2 id="careers-heading">Record your career.</h2>
+            <p>Leave umadump running from the first turn to the finale. It saves every turn as it happens, along with the dialogue and the choices you made. No save-and-exit routine is needed.</p>
+            <ul class="scenario-list" aria-label="Supported career scenarios">
+              <li>URA</li>
+              <li>Unity Cup</li>
+              <li>Grand Concert</li>
+              <li>Trackblazer</li>
+              <li>Grand Masters</li>
+            </ul>
+            <h3 class="career-uses-heading">Then put it to use</h3>
+            <ul class="career-uses">
+              <li><strong>Plan her skills before you finish.</strong> Load the final turn's snapshot into the uma.moe build optimizer. It reads her stats, skills and hints, then picks what to buy with the SP she has left.</li>
+              <li><strong>Race the trainee you just finished.</strong> Load <code>veteran.json</code> into the uma.moe race simulator.</li>
+              <li><strong>Replay career races.</strong> They are saved in <code>race_replays/</code>, ready for Hakuraku and uma.moe Race Analysis.</li>
+              <li><strong>Look back on a run.</strong> Turn snapshots and the event log show what happened, turn by turn.</li>
+            </ul>
+            <p class="career-caveat">Captures depend on polling and on what the game keeps in memory; turns before umadump started and discarded dialogue cannot be recovered.</p>
+            <a class="career-link" href="https://github.com/Werseter/umadump#career-observations" target="_blank" rel="noreferrer">Career archive guide <span aria-hidden="true">↗</span></a>
+          </div>
+          <div class="career-files">
+            <h3>Saved in <code>career_data/</code></h3>
+            <dl>
+              <dt>Turn snapshots</dt>
+              <dd>API-shaped JSON, one folder per career. A changed state gets a new revision; earlier snapshots are never overwritten.</dd>
+              <dt>Dialogue &amp; events</dt>
+              <dd><code>log.json</code> keeps the observed log; <code>events.json</code> lists the same events without story dialogue.</dd>
+              <dt>Finished trainee</dt>
+              <dd>The finished trainee is saved as <code>veteran.json</code> when the game provides it.</dd>
+            </dl>
+            <p>Independent Training (Idle Mode) is supported too, with its own progress, result and reward files in <code>idle_single_mode/</code>.</p>
           </div>
         </div>
       </section>
@@ -52,10 +130,65 @@
           <div class="section-heading">
             <div>
               <p class="eyebrow">Community tools</p>
-              <h2 id="tools-heading">Use the files where they help.</h2>
+              <h2 id="tools-heading">Open your files in community tools.</h2>
             </div>
-            <p>These are a few community projects that can make use of umadump exports.</p>
+            <p>These community projects read umadump exports directly. Pick a file, open the tool, and your own data is there.</p>
           </div>
+
+          <article class="tool-card tool-card-veterans tool-feature">
+            <div class="tool-feature-copy">
+              <div class="tool-header">
+                <p class="tool-kicker">Veterans · Race analysis · Simulator</p>
+                <h3>uma.moe</h3>
+              </div>
+              <p class="tool-description">One site, many uses for the same exports. Upload your veterans once and they appear across its tools.</p>
+              <dl class="tool-uses">
+                <dt>Veterans &amp; Lineage Planner</dt>
+                <dd>Upload <code>trained_chara_data.json</code> to browse your trained Uma and pick parents in every legacy picker.</dd>
+                <dt>Race Analysis</dt>
+                <dd>Replay and analyse files from <code>race_replays/</code>, one race or a whole Team Trials session.</dd>
+                <dt>Race simulator</dt>
+                <dd>Race your veterans, or a career's <code>veteran.json</code>, against a field and compare builds.</dd>
+                <dt>Build optimizer</dt>
+                <dd>Load a career's final turn from <code>career_data/</code> and it picks the skills to buy with her remaining SP and hints, for Champions Meeting or Team Trials.</dd>
+              </dl>
+            </div>
+            <fieldset class="tool-carousel">
+              <legend class="visually-hidden">Select an uma.moe example</legend>
+              <input class="carousel-input" type="radio" name="uma-moe-example" id="uma-moe-veterans" checked>
+              <input class="carousel-input" type="radio" name="uma-moe-example" id="uma-moe-lineage">
+              <input class="carousel-input" type="radio" name="uma-moe-example" id="uma-moe-analysis">
+              <input class="carousel-input" type="radio" name="uma-moe-example" id="uma-moe-simulator">
+              <input class="carousel-input" type="radio" name="uma-moe-example" id="uma-moe-optimizer">
+              <div class="carousel-stage">
+                <a class="tool-shot carousel-slide carousel-slide-veterans" href="https://uma.moe/veterans" target="_blank" rel="noreferrer" aria-label="Open the uma.moe veteran browser (opens in a new tab)">
+                  <img src="assets/uma-moe-veterans.webp" width="1600" height="1329" alt="uma.moe veteran browser listing trained Uma and their skills" loading="lazy" decoding="async">
+                </a>
+                <a class="tool-shot carousel-slide carousel-slide-lineage" href="https://uma.moe/" target="_blank" rel="noreferrer" aria-label="Open the uma.moe Lineage Planner (opens in a new tab)">
+                  <img src="assets/uma-moe-lineage-planner.webp" width="1600" height="1261" alt="uma.moe Lineage Planner visualizing a target Uma and its inheritance tree" loading="lazy" decoding="async">
+                </a>
+                <a class="tool-shot tool-shot-contain carousel-slide carousel-slide-analysis" href="https://uma.moe/competitive/race-analysis" target="_blank" rel="noreferrer" aria-label="Open uma.moe Race Analysis (opens in a new tab)">
+                  <img src="assets/uma-moe-race-analysis.webp" width="986" height="642" alt="uma.moe Race Analysis replaying a race on the course map beside the running order" loading="lazy" decoding="async">
+                </a>
+                <a class="tool-shot tool-shot-contain carousel-slide carousel-slide-simulator" href="https://uma.moe/simulator/race" target="_blank" rel="noreferrer" aria-label="Open the uma.moe race simulator (opens in a new tab)">
+                  <img src="assets/uma-moe-race-simulator.webp" width="1490" height="788" alt="uma.moe race simulator with the race conditions, course breakdown and a field of nine runners" loading="lazy" decoding="async">
+                </a>
+                <a class="tool-shot tool-shot-contain carousel-slide carousel-slide-optimizer" href="https://uma.moe/simulator/skills" target="_blank" rel="noreferrer" aria-label="Open the uma.moe build optimizer (opens in a new tab)">
+                  <img src="assets/uma-moe-build-optimizer.webp" width="1000" height="684" alt="uma.moe build optimizer with an imported trainee, the Champions Meeting setup, her hinted skills and the recommended build of eight skills within her SP" loading="lazy" decoding="async">
+                </a>
+              </div>
+              <div class="tool-card-footer">
+                <div class="carousel-controls" aria-label="uma.moe example controls">
+                  <label for="uma-moe-veterans">Veterans</label>
+                  <label for="uma-moe-lineage">Lineage</label>
+                  <label for="uma-moe-analysis">Analysis</label>
+                  <label for="uma-moe-simulator">Simulator</label>
+                  <label for="uma-moe-optimizer">Optimizer</label>
+                </div>
+                <a class="tool-link" href="https://uma.moe/" target="_blank" rel="noreferrer">Visit uma.moe <span aria-hidden="true">↗</span></a>
+              </div>
+            </fieldset>
+          </article>
 
           <div class="tool-grid">
             <article class="tool-card tool-card-race">
@@ -63,7 +196,7 @@
                 <p class="tool-kicker">Race replays</p>
                 <h3>Hakuraku</h3>
               </div>
-              <p class="tool-description">Open a supported replay to inspect the field, skills, build, and race data.</p>
+              <p class="tool-description">Open a saved replay to inspect the field, skills, builds and race data.</p>
               <fieldset class="tool-carousel">
                 <legend class="visually-hidden">Select a Hakuraku example</legend>
                 <input class="carousel-input" type="radio" name="hakuraku-example" id="hakuraku-results" checked>
@@ -86,32 +219,18 @@
               </fieldset>
             </article>
 
-            <article class="tool-card tool-card-veterans">
+            <article class="tool-card tool-card-teams">
               <div class="tool-header">
-                <p class="tool-kicker">Veterans</p>
-                <h3>uma.moe</h3>
+                <p class="tool-kicker">Team Trials</p>
+                <h3>Tachyon</h3>
               </div>
-              <p class="tool-description">Browse trained Uma and use the lineage planner to explore inheritance.</p>
-              <fieldset class="tool-carousel">
-                <legend class="visually-hidden">Select an uma.moe example</legend>
-                <input class="carousel-input" type="radio" name="uma-moe-example" id="uma-moe-veterans" checked>
-                <input class="carousel-input" type="radio" name="uma-moe-example" id="uma-moe-lineage">
-                <div class="carousel-stage">
-                  <a class="tool-shot carousel-slide carousel-slide-veterans" href="https://uma.moe/" target="_blank" rel="noreferrer" aria-label="Visit uma.moe veterans browser (opens in a new tab)">
-                    <img src="assets/uma-moe-veterans.webp" width="1600" height="1329" alt="uma.moe veteran browser listing trained Uma and their skills" loading="lazy" decoding="async">
-                  </a>
-                  <a class="tool-shot carousel-slide carousel-slide-lineage" href="https://uma.moe/" target="_blank" rel="noreferrer" aria-label="Visit uma.moe lineage planner (opens in a new tab)">
-                    <img src="assets/uma-moe-lineage-planner.webp" width="1600" height="1261" alt="uma.moe lineage planner visualizing a target Uma and its inheritance tree" loading="lazy" decoding="async">
-                  </a>
-                </div>
-                <div class="tool-card-footer">
-                  <div class="carousel-controls" aria-label="uma.moe example controls">
-                    <label for="uma-moe-veterans">Veterans</label>
-                    <label for="uma-moe-lineage">Lineage</label>
-                  </div>
-                  <a class="tool-link" href="https://uma.moe/" target="_blank" rel="noreferrer">Visit uma.moe <span aria-hidden="true">↗</span></a>
-                </div>
-              </fieldset>
+              <p class="tool-description">Build a leaderboard from your Team Trials replays: each Uma's scores and where the points come from. It runs in your browser.</p>
+              <a class="tool-shot tool-shot-single" href="https://tachyon.satki.org/" target="_blank" rel="noreferrer" aria-label="Open the Tachyon Team Trial Leaderboard Builder (opens in a new tab)">
+                <img src="assets/tachyon-leaderboard.webp" width="864" height="648" alt="Tachyon Team Trial Leaderboard with roster totals and each team member's average score split into finishing position, skills and bonuses" loading="lazy" decoding="async">
+              </a>
+              <div class="tool-card-footer">
+                <a class="tool-link" href="https://tachyon.satki.org/" target="_blank" rel="noreferrer">Open Tachyon <span aria-hidden="true">↗</span></a>
+              </div>
             </article>
 
             <article class="tool-card tool-card-collection">
@@ -119,17 +238,17 @@
                 <p class="tool-kicker">Collection</p>
                 <h3>GameTora</h3>
               </div>
-              <p class="tool-description">Import character cards and supports, then see what is still missing.</p>
-              <fieldset class="tool-carousel tool-carousel-portrait">
+              <p class="tool-description">Import your character cards and supports, then see what is still missing.</p>
+              <fieldset class="tool-carousel">
                 <legend class="visually-hidden">Select a GameTora Collection Tracker example</legend>
                 <input class="carousel-input" type="radio" name="gametora-example" id="gametora-trainees" checked>
                 <input class="carousel-input" type="radio" name="gametora-example" id="gametora-supports">
                 <div class="carousel-stage">
                   <a class="tool-shot carousel-slide carousel-slide-trainees" href="https://gametora.com/umamusume/collection-tracker" target="_blank" rel="noreferrer" aria-label="Open GameTora Collection Tracker trainees (opens in a new tab)">
-                    <img src="assets/gametora-trainees.webp" width="1142" height="1600" alt="GameTora Collection Tracker showing trainee collection and missing trainees" loading="lazy" decoding="async">
+                    <img src="assets/gametora-trainees.webp" width="1059" height="794" alt="GameTora Collection Tracker with 64 owned trainees in colour, with star ratings, above the 54 still missing in grey" loading="lazy" decoding="async">
                   </a>
                   <a class="tool-shot carousel-slide carousel-slide-supports" href="https://gametora.com/umamusume/collection-tracker" target="_blank" rel="noreferrer" aria-label="Open GameTora Collection Tracker supports (opens in a new tab)">
-                    <img src="assets/gametora-supports.webp" width="1110" height="1600" alt="GameTora Collection Tracker showing support-card collection and missing supports" loading="lazy" decoding="async">
+                    <img src="assets/gametora-supports.webp" width="960" height="720" alt="GameTora Collection Tracker with 231 owned support cards, with rarity, type and limit breaks, above the 48 still missing in grey" loading="lazy" decoding="async">
                   </a>
                 </div>
                 <div class="tool-card-footer">
@@ -147,8 +266,8 @@
                 <p class="tool-kicker">Trophies</p>
                 <h3>Completionist Tracker</h3>
               </div>
-              <p class="tool-description">Turn trophy progress into a race calendar and see what is left to complete.</p>
-              <a class="tool-shot tool-shot-trophy" href="https://justwastingtime.github.io/TrophyTracker/" target="_blank" rel="noreferrer" aria-label="Open Completionist Tracker (opens in a new tab)">
+              <p class="tool-description">Turn your trophy progress into a race calendar and see what is left to win.</p>
+              <a class="tool-shot tool-shot-single" href="https://justwastingtime.github.io/TrophyTracker/" target="_blank" rel="noreferrer" aria-label="Open Completionist Tracker (opens in a new tab)">
                 <img src="assets/trophy-calendar.webp" width="1280" height="960" alt="Completionist Tracker in dark mode, showing trophy progress, race cards, and filters" loading="lazy" decoding="async">
               </a>
               <div class="tool-card-footer">
@@ -166,7 +285,7 @@
           <div class="section-heading">
             <div>
               <p class="eyebrow">Web &amp; desktop</p>
-              <h2 id="recommended-tools-heading">Other recommended tools.</h2>
+              <h2 id="recommended-tools-heading">More tools worth a look.</h2>
             </div>
           </div>
 
@@ -176,7 +295,7 @@
                 <p class="tool-kicker">Desktop · Team Trials analysis</p>
                 <h3>UmaParser</h3>
               </div>
-              <p class="tool-description">Compare Team Trials results across many races to track your lineup's long-term performance, skill activations, and track-by-track results.</p>
+              <p class="tool-description">Compare Team Trials results across many races to follow your lineup's long-term performance, skill activations and results per track.</p>
               <div class="tool-card-footer">
                 <a class="tool-link" href="https://github.com/stratowagon/UmaParser" target="_blank" rel="noreferrer">UmaParser on GitHub <span aria-hidden="true">↗</span></a>
               </div>
@@ -187,7 +306,7 @@
                 <p class="tool-kicker">Desktop · Power user tool</p>
                 <h3>UmaLegacyLinker</h3>
               </div>
-              <p class="tool-description">Explore broader veteran and inheritance searches, comparing parent pairs and grandparents from your exported collection and uma.moe candidates.</p>
+              <p class="tool-description">Run broader veteran and inheritance searches, comparing parent pairs and grandparents from your exported collection and uma.moe candidates.</p>
               <div class="tool-card-footer">
                 <a class="tool-link" href="https://github.com/Rom1foucher/UmaLegacyLinker" target="_blank" rel="noreferrer">UmaLegacyLinker on GitHub <span aria-hidden="true">↗</span></a>
               </div>
@@ -198,44 +317,14 @@
                 <p class="tool-kicker">Website · zephyrtronium</p>
                 <h3>Lobby Conversations Viewer</h3>
               </div>
-              <p class="tool-description">Find unread Lobby Conversations and suggested character placements. Load <code>talk_gallery_data.json</code> from umadump to hide conversations you have already read.</p>
+              <p class="tool-description">Find unread Lobby Conversations and suggested character placements. Load <code>talk_gallery_data.json</code> to hide the conversations you have already read.</p>
               <div class="tool-card-footer">
                 <a class="tool-link" href="https://zenno.sunturtle.xyz/chara/convo/" target="_blank" rel="noreferrer">Open the viewer <span aria-hidden="true">↗</span></a>
               </div>
             </article>
           </div>
 
-          <p class="tool-suggestions">Know a useful service or tool that uses umadump? <a href="https://github.com/Werseter/umadump/issues/new" target="_blank" rel="noreferrer">Suggest it for this page <span aria-hidden="true">↗</span></a>. If it does not support umadump yet, ask its maintainers about adding support.</p>
-        </div>
-      </section>
-
-      <section class="careers section" id="careers" aria-labelledby="careers-heading">
-        <div class="shell career-layout">
-          <div class="career-copy">
-            <p class="eyebrow">Careers · New in 2.8.0</p>
-            <h2 id="careers-heading">Record your career.</h2>
-            <p>Start daemon mode before a career and leave it open while you play. umadump saves turn snapshots and changes within each turn, with dialogue and a shorter event timeline alongside them. No save-and-exit routine is needed.</p>
-            <ul class="scenario-list" aria-label="Supported career scenarios">
-              <li>URA</li>
-              <li>Unity Cup</li>
-              <li>Grand Concert</li>
-              <li>Trackblazer</li>
-            </ul>
-            <p class="career-caveat">Captures depend on polling and available game data; earlier turns and discarded dialogue cannot be recovered.</p>
-            <a class="career-link" href="https://github.com/Werseter/umadump#career-observations" target="_blank" rel="noreferrer">Career archive guide <span aria-hidden="true">↗</span></a>
-          </div>
-          <div class="career-files">
-            <h3>Saved in <code>career_data/</code></h3>
-            <dl>
-              <dt>Turn snapshots</dt>
-              <dd>API-shaped JSON, grouped by career. Changed states get a new revision; earlier snapshots stay intact.</dd>
-              <dt>Dialogue &amp; events</dt>
-              <dd><code>log.json</code> keeps the observed log; <code>events.json</code> leaves out story dialogue.</dd>
-              <dt>Finalized veteran</dt>
-              <dd>A matching final character is saved as <code>veteran.json</code> when available.</dd>
-            </dl>
-            <p>Independent Training (Idle Mode) is also supported, with separate progress, result, and reward exports.</p>
-          </div>
+          <p class="tool-suggestions">Know a tool or service that reads umadump files? <a href="https://github.com/Werseter/umadump/issues/new" target="_blank" rel="noreferrer">Suggest it for this page <span aria-hidden="true">↗</span></a>. If it does not support umadump yet, ask its maintainers about adding support.</p>
         </div>
       </section>
 
@@ -243,12 +332,12 @@
         <div class="shell">
           <div class="section-heading">
             <div>
-              <p class="eyebrow">Gacha history · New in 2.9.0</p>
+              <p class="eyebrow">Gacha history</p>
               <h2 id="gacha-history-heading">Save your pull history.</h2>
             </div>
-            <p>Leave daemon mode running while you pull, or open the in-game Gacha History to save earlier entries still available. umadump combines your saved reports by account, keeping your history beyond the banner.</p>
+            <p>Keep umadump running while you pull, or open the in-game Gacha History to save the earlier pulls it still shows. Reports are combined per account, so your history outlasts the banner.</p>
           </div>
-          <p class="gacha-note">Keep these exports for future gacha-history visualizers, including <a href="https://uma.moe/" target="_blank" rel="noreferrer">uma.moe</a> integration (Coming Soon) and other community tools.</p>
+          <p class="gacha-note">Keep these files for future gacha history visualizers, including <a href="https://uma.moe/" target="_blank" rel="noreferrer">uma.moe</a> integration (coming soon) and other community tools.</p>
           <a class="gacha-link" href="https://github.com/Werseter/umadump#gacha-history" target="_blank" rel="noreferrer">Gacha history guide <span aria-hidden="true">↗</span></a>
         </div>
       </section>
@@ -262,19 +351,19 @@
           <ol class="quick-list">
             <li>
               <span>01</span>
-              <div><h3>Download</h3><p>No installation needed. Put the latest release in the folder where you want output files.</p></div>
+              <div><h3>Download</h3><p>No installation needed. Put <code>umadump-gui.exe</code> or <code>umadump.exe</code> from the latest release in the folder where you want your files.</p></div>
             </li>
             <li>
               <span>02</span>
-              <div><h3>Launch</h3><p>Open Uma, then start <code>umadump.exe</code>.</p></div>
+              <div><h3>Start</h3><p>Open the window and press Start, or run <code>umadump.exe</code>. You can start it before the game; it waits for Uma to load.</p></div>
             </li>
             <li>
               <span>03</span>
-              <div><h3>Snapshot or daemon</h3><p>For a snapshot, let the first pass finish. To keep exports happening continuously in the background, type <code>d</code> at the prompt and leave the console open.</p></div>
+              <div><h3>Play</h3><p>Leave it running. Exports update as your data changes, and careers and races are saved as they happen. Closing the game is fine; umadump waits for the next launch.</p></div>
             </li>
             <li>
               <span>04</span>
-              <div><h3>Use the JSON</h3><p>Files are written relative to where you started umadump. Open a compatible export in the community tool you want to use.</p></div>
+              <div><h3>Use the JSON</h3><p>Files are saved next to umadump, or in the output folder you chose. Open them in the community tool you want to use.</p></div>
             </li>
           </ol>
         </div>

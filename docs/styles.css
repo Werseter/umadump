@@ -90,19 +90,6 @@ body::selection {
   text-decoration: none;
 }
 
-.brand-mark {
-  display: grid;
-  width: 1.6rem;
-  height: 1.6rem;
-  place-items: center;
-  border-radius: 0.45rem;
-  background: var(--mint);
-  color: var(--ink);
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 0.78rem;
-  letter-spacing: -0.08em;
-}
-
 nav {
   display: flex;
   align-items: center;
@@ -115,6 +102,7 @@ nav a {
   color: var(--paper-muted);
   font-size: 0.84rem;
   text-decoration: none;
+  white-space: nowrap;
 }
 
 nav a:hover {
@@ -157,13 +145,6 @@ h3 {
   font-weight: 700;
   letter-spacing: 0.065em;
   text-transform: uppercase;
-}
-
-.eyebrow-dot {
-  width: 0.45rem;
-  height: 0.45rem;
-  border-radius: 50%;
-  background: var(--mint-deep);
 }
 
 h1 {
@@ -232,99 +213,24 @@ h1 em {
   font-size: 0.82rem;
 }
 
-.export-console {
-  overflow: hidden;
-  border: 1px solid rgba(167, 247, 206, 0.3);
-  border-radius: 0.85rem;
-  background: var(--surface);
-  box-shadow: 0 1.25rem 3rem rgba(0, 0, 0, 0.18);
+.hero-shot {
+  min-width: 0;
+  margin: 0;
 }
 
-.console-topline,
-.console-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.72rem 0.9rem;
-  color: #a7abb7;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 0.66rem;
-}
-
-.console-topline {
-  border-bottom: 1px solid var(--line);
-}
-
-.console-status {
-  color: var(--mint);
-}
-
-.console-status i {
-  display: inline-block;
-  width: 0.42rem;
-  height: 0.42rem;
-  margin-right: 0.35rem;
-  border-radius: 50%;
-  background: var(--mint-deep);
-}
-
-.console-body {
-  padding: 0.92rem;
-}
-
-.console-path {
-  margin-bottom: 0.65rem;
-  color: var(--lilac);
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 0.69rem;
-}
-
-.file-row {
-  display: grid;
-  grid-template-columns: 1.1rem minmax(0, 1fr);
-  gap: 0.65rem;
-  padding: 0.58rem 0.2rem;
-  border-top: 1px solid rgba(245, 241, 233, 0.08);
-}
-
-.file-row-idle {
-  border-color: rgba(130, 209, 255, 0.25);
-}
-
-.file-symbol {
-  color: var(--gold);
-  font-size: 0.85rem;
-}
-
-.file-row strong,
-.file-row small {
+.hero-shot img {
   display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  width: 100%;
+  height: auto;
+  border: 1px solid rgba(167, 247, 206, 0.3);
+  border-radius: 0.6rem;
+  box-shadow: 0 1.25rem 3rem rgba(0, 0, 0, 0.35);
 }
 
-.file-row strong {
-  color: var(--paper);
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 0.72rem;
-}
-
-.file-row small {
-  margin-top: 0.1rem;
-  color: #a7abb7;
-  font-size: 0.66rem;
-}
-
-.file-row-idle strong {
-  white-space: normal;
-}
-
-.console-footer {
-  justify-content: flex-start;
-  border-top: 1px solid var(--line);
-  font-size: 0.62rem;
+.hero-shot figcaption {
+  margin-top: 0.7rem;
+  color: #9499a5;
+  font-size: 0.78rem;
 }
 
 .section {
@@ -359,11 +265,124 @@ h2 {
   line-height: 1.58;
 }
 
+.section-heading code,
+.run-card code,
+.career-uses code,
+.tool-uses code {
+  color: var(--paper);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.run-options {
+  border-top: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(167, 247, 206, 0.035), transparent 60%);
+}
+
+.run-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.run-card {
+  min-width: 0;
+  padding: 1.15rem 1.25rem 1.2rem;
+  border: 1px solid var(--tool-line);
+  border-radius: 0.85rem;
+  background: var(--tool-background);
+}
+
+.run-card-window {
+  --tool-line: rgba(167, 247, 206, 0.32);
+  --tool-background: linear-gradient(145deg, rgba(167, 247, 206, 0.1), rgba(167, 247, 206, 0.025) 55%);
+  --tool-accent: var(--mint);
+}
+
+.run-card-console {
+  --tool-line: rgba(130, 209, 255, 0.3);
+  --tool-background: linear-gradient(145deg, rgba(130, 209, 255, 0.09), rgba(130, 209, 255, 0.02) 55%);
+  --tool-accent: var(--blue);
+}
+
+.run-card h3 {
+  margin-bottom: 0.8rem;
+  font-size: 1.15rem;
+}
+
+.run-card h3 code {
+  color: var(--tool-accent);
+}
+
+.run-card ul {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding-left: 1.1rem;
+  color: var(--paper-muted);
+  font-size: 0.88rem;
+  line-height: 1.55;
+}
+
+.run-card li::marker {
+  color: var(--tool-accent);
+}
+
 .tool-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1rem;
   align-items: start;
+}
+
+.tool-card.tool-feature {
+  display: grid;
+  grid-template-columns: minmax(17rem, 0.8fr) minmax(0, 1.45fr);
+  align-items: start;
+  margin-bottom: 1rem;
+}
+
+.tool-feature .tool-description {
+  min-height: 0;
+}
+
+.tool-feature > .tool-carousel {
+  margin: 1.15rem 0 0 0;
+  padding-right: 1.15rem;
+}
+
+.tool-feature .carousel-stage {
+  aspect-ratio: 16 / 10;
+}
+
+.tool-feature .tool-shot img {
+  object-position: center top;
+}
+
+.tool-feature .tool-card-footer {
+  padding-right: 0;
+  padding-left: 0;
+}
+
+.tool-uses {
+  margin: 1.1rem 1.15rem 1.15rem;
+}
+
+.tool-uses dt {
+  color: var(--paper);
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.tool-uses dd {
+  margin: 0.15rem 0 0.85rem;
+  color: var(--paper-muted);
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+
+.tool-uses dd:last-child {
+  margin-bottom: 0;
 }
 
 .tool-card {
@@ -398,6 +417,12 @@ h2 {
   --tool-line: rgba(255, 205, 107, 0.34);
   --tool-background: linear-gradient(145deg, rgba(255, 205, 107, 0.1), rgba(255, 205, 107, 0.025) 55%);
   --tool-accent: var(--gold);
+}
+
+.tool-card-teams {
+  --tool-line: rgba(130, 209, 255, 0.32);
+  --tool-background: linear-gradient(145deg, rgba(130, 209, 255, 0.1), rgba(130, 209, 255, 0.025) 55%);
+  --tool-accent: var(--blue);
 }
 
 .tool-header {
@@ -461,10 +486,6 @@ h2 {
   aspect-ratio: 4 / 3;
 }
 
-.tool-carousel-portrait .carousel-stage {
-  aspect-ratio: 4 / 3;
-}
-
 .tool-shot.carousel-slide {
   display: none;
 }
@@ -473,6 +494,9 @@ h2 {
 #hakuraku-timeline:checked ~ .carousel-stage .carousel-slide-timeline,
 #uma-moe-veterans:checked ~ .carousel-stage .carousel-slide-veterans,
 #uma-moe-lineage:checked ~ .carousel-stage .carousel-slide-lineage,
+#uma-moe-analysis:checked ~ .carousel-stage .carousel-slide-analysis,
+#uma-moe-simulator:checked ~ .carousel-stage .carousel-slide-simulator,
+#uma-moe-optimizer:checked ~ .carousel-stage .carousel-slide-optimizer,
 #gametora-trainees:checked ~ .carousel-stage .carousel-slide-trainees,
 #gametora-supports:checked ~ .carousel-stage .carousel-slide-supports {
   display: block;
@@ -506,8 +530,7 @@ h2 {
   object-fit: contain;
 }
 
-.tool-carousel-portrait .tool-shot img,
-.tool-shot-trophy img {
+.tool-shot-single img {
   object-position: center top;
 }
 
@@ -523,6 +546,7 @@ h2 {
 
 .carousel-controls {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: stretch;
   gap: 0.35rem;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
@@ -545,6 +569,9 @@ h2 {
 #hakuraku-timeline:checked ~ .tool-card-footer label[for="hakuraku-timeline"],
 #uma-moe-veterans:checked ~ .tool-card-footer label[for="uma-moe-veterans"],
 #uma-moe-lineage:checked ~ .tool-card-footer label[for="uma-moe-lineage"],
+#uma-moe-analysis:checked ~ .tool-card-footer label[for="uma-moe-analysis"],
+#uma-moe-simulator:checked ~ .tool-card-footer label[for="uma-moe-simulator"],
+#uma-moe-optimizer:checked ~ .tool-card-footer label[for="uma-moe-optimizer"],
 #gametora-trainees:checked ~ .tool-card-footer label[for="gametora-trainees"],
 #gametora-supports:checked ~ .tool-card-footer label[for="gametora-supports"] {
   border-color: var(--tool-accent, var(--mint));
@@ -555,6 +582,9 @@ h2 {
 #hakuraku-timeline:focus-visible ~ .tool-card-footer label[for="hakuraku-timeline"],
 #uma-moe-veterans:focus-visible ~ .tool-card-footer label[for="uma-moe-veterans"],
 #uma-moe-lineage:focus-visible ~ .tool-card-footer label[for="uma-moe-lineage"],
+#uma-moe-analysis:focus-visible ~ .tool-card-footer label[for="uma-moe-analysis"],
+#uma-moe-simulator:focus-visible ~ .tool-card-footer label[for="uma-moe-simulator"],
+#uma-moe-optimizer:focus-visible ~ .tool-card-footer label[for="uma-moe-optimizer"],
 #gametora-trainees:focus-visible ~ .tool-card-footer label[for="gametora-trainees"],
 #gametora-supports:focus-visible ~ .tool-card-footer label[for="gametora-supports"] {
   outline: 3px solid var(--gold);
@@ -574,7 +604,7 @@ h2 {
   text-underline-offset: 0.18rem;
 }
 
-.tool-shot-trophy {
+.tool-shot-single {
   width: auto;
   aspect-ratio: 4 / 3;
   margin: 1rem 1.15rem 0;
@@ -649,6 +679,35 @@ h2 {
   padding: 0.3rem 0.6rem;
   color: var(--blue);
   font-size: 0.8rem;
+}
+
+.career-uses-heading {
+  margin: 1.5rem 0 0.7rem;
+  font-size: 1.05rem;
+}
+
+.career-uses {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0 0 1.3rem;
+  padding: 0;
+  list-style: none;
+  color: var(--paper-muted);
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+
+.career-uses li {
+  padding-left: 0.85rem;
+  border-left: 2px solid rgba(130, 209, 255, 0.45);
+}
+
+.career-uses strong {
+  color: var(--paper);
+}
+
+.career-uses code {
+  color: var(--blue);
 }
 
 .career-copy > .career-caveat {
@@ -857,12 +916,18 @@ h2 {
 @media (max-width: 900px) {
   .hero-grid,
   .quick-start-layout,
-  .section-heading {
+  .section-heading,
+  .tool-card.tool-feature {
     grid-template-columns: 1fr;
   }
 
-  .export-console {
-    width: min(100%, 38rem);
+  .hero-shot {
+    width: min(100%, 42rem);
+  }
+
+  .tool-feature > .tool-carousel {
+    margin: 0 1.15rem;
+    padding-right: 0;
   }
 
   .quick-start-intro h2 {
@@ -872,12 +937,17 @@ h2 {
 
 @media (max-width: 760px) {
   .tool-grid,
+  .run-grid,
   .career-layout {
     grid-template-columns: 1fr;
   }
 
   .tool-description {
     min-height: 0;
+  }
+
+  nav a:not(:last-child) {
+    display: none;
   }
 }
 
@@ -892,10 +962,6 @@ h2 {
 
   .nav-shell {
     padding: 0.55rem 0.65rem;
-  }
-
-  nav a:not(:last-child) {
-    display: none;
   }
 
   .hero {
@@ -938,10 +1004,6 @@ h2 {
 
   .tool-link {
     margin-left: 0;
-  }
-
-  .console-topline {
-    font-size: 0.58rem;
   }
 }
 
