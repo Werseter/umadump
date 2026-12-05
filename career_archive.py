@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import re
@@ -7,6 +8,7 @@ from collections.abc import Buffer
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 from typing import Any, TYPE_CHECKING
 
 from career_log import CareerLogManager, CareerLogObservation
@@ -19,7 +21,10 @@ if TYPE_CHECKING:
 type CareerArchiveIdentity = dict[str, int | str]
 
 CAREER_ARCHIVE_OUTPUT_FOLDER = Path("career_data")
+SEALED_CAREER_FORMAT = "umadump-career-jsonl"
+SEALED_CAREER_FORMAT_VERSION = 1
 _TURN_SNAPSHOT_FILE_RE = re.compile(r"turn_(?P<turn>\d+)(?:_(?P<revision>\d+))?\.json$")
+_SEALED_FINAL_RECORDS = (("log", "log.json"), ("events", "events.json"), ("veteran", "veteran.json"))
 
 
 @dataclass(frozen=True)
@@ -140,7 +145,7 @@ def ensure_career_manifest(career_folder: Path, identity: CareerArchiveIdentity)
     return manifest
 
 
-def _write_immutable_career_payload(archive_key: str, label: str, output_path: Path, payload: dict[str, Any]) -> None:
+def _write_immutable_career_payload(archive_key: str, label: str, output_path: Path, payload: dict[str, Any]) -> bool:
     """Write first-seen evidence and retain it if a later view conflicts."""
 
     payload_hash = _career_payload_hash(payload)
@@ -149,24 +154,30 @@ def _write_immutable_career_payload(archive_key: str, label: str, output_path: P
             logger.debug("career_data: %s is unchanged; retaining %s", label, output_path)
         else:
             logger.warning("career_data: %s changed after its first capture; retaining %s", label, output_path)
-        return
+        return False
     _write_json_file(f"career_data[{archive_key}] {label}", output_path, payload)
+    return True
+
+
+def _turn_snapshots(turns_folder: Path) -> list[tuple[int, int, Path]]:
+    """Return every turn snapshot as (turn, revision, path), in observation order."""
+
+    if not turns_folder.is_dir():
+        return []
+
+    snapshots: list[tuple[int, int, Path]] = []
+    for output_path in turns_folder.iterdir():
+        match = _TURN_SNAPSHOT_FILE_RE.fullmatch(output_path.name)
+        if match is not None and output_path.is_file():
+            snapshots.append((int(match["turn"]), int(match["revision"] or 0), output_path))
+
+    return sorted(snapshots)
 
 
 def _turn_snapshot_paths(turns_folder: Path, turn: int) -> list[tuple[int, Path]]:
     """Return existing snapshots for one turn, ordered by their observation revision."""
 
-    if not turns_folder.is_dir():
-        return []
-    snapshots: list[tuple[int, Path]] = []
-    for output_path in turns_folder.iterdir():
-        if not output_path.is_file():
-            continue
-        match = _TURN_SNAPSHOT_FILE_RE.fullmatch(output_path.name)
-        if match is None or int(match["turn"]) != turn:
-            continue
-        snapshots.append((int(match["revision"] or 0), output_path))
-    return sorted(snapshots)
+    return [(revision, path) for number, revision, path in _turn_snapshots(turns_folder) if number == turn]
 
 
 def _next_turn_snapshot_path(turns_folder: Path, turn: int, payload: dict[str, Any]) -> Path | None:
@@ -187,20 +198,119 @@ def _next_turn_snapshot_path(turns_folder: Path, turn: int, payload: dict[str, A
     return output_path
 
 
-def _save_finalized_veteran(folder: Path, finalized_veteran: dict[str, Any]) -> None:
+def _save_finalized_veteran(folder: Path, finalized_veteran: dict[str, Any]) -> bool:
+    """Write veteran.json when it is new or changed; return whether it was written."""
+
     path = folder / "veteran.json"
-    _write_json_file(f"career veteran", path, finalized_veteran)
+    if path.exists() and _career_payload_matches(path, _career_payload_hash(finalized_veteran)):
+        return False
+
+    _write_json_file("career veteran", path, finalized_veteran)
+    return True
+
+
+def sealed_career_path(career_folder: Path) -> Path:
+    """The sealed copy of a finished career: one gzipped JSON Lines file named after its folder."""
+
+    return career_folder.with_name(f"{career_folder.name}.jsonl.gz")
+
+
+def seal_career_archive(career_folder: Path) -> Path:
+    """Write the whole career as one gzipped JSON Lines file, rebuilt from the folder, which stays as it is.
+
+    One record per line: the manifest, every turn snapshot in observation order, then the final log, event timeline and
+    veteran. Payloads are stored unchanged under ``data``.
+    """
+
+    manifest = json.loads((career_folder / "manifest.json").read_text(encoding="utf-8"))
+    snapshots = _turn_snapshots(career_folder / "turns")
+    records: list[dict[str, Any]] = [{"type": "manifest", "format": SEALED_CAREER_FORMAT,
+                                      "format_version": SEALED_CAREER_FORMAT_VERSION, "sealed_by": CURRENT_VERSION,
+                                      "snapshots": len(snapshots), "last_turn": snapshots[-1][0] if snapshots else None,
+                                      "data": manifest}]
+
+    for turn, revision, path in snapshots:
+        records.append({"type": "turn", "turn": turn, "revision": revision,
+                        "data": json.loads(path.read_text(encoding="utf-8"))})
+
+    for record_type, name in _SEALED_FINAL_RECORDS:
+        if (path := career_folder / name).exists():
+            records.append({"type": record_type, "data": json.loads(path.read_text(encoding="utf-8"))})
+
+    lines = "".join(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n" for record in records)
+    sealed = sealed_career_path(career_folder)
+    temporary = sealed.with_name(sealed.name + ".tmp")
+    temporary.write_bytes(gzip.compress(lines.encode("utf-8"), compresslevel=6, mtime=0))
+    temporary.replace(sealed)
+    logger.info("career_data[%s]: sealed %d records to %s", career_folder.name, len(records), sealed)
+    return sealed
+
+
+@dataclass
+class CareerSealCounts:
+    sealed: int = 0
+    already_sealed: int = 0
+    unfinished: int = 0
+    older_format: int = 0
+    failed: int = 0
+
+
+def seal_finished_careers(career_data: Path, stop: Event | None = None) -> CareerSealCounts:
+    """Seal each finished career under ``career_data`` that has no sealed file yet."""
+
+    counts = CareerSealCounts()
+    if not career_data.is_dir():
+        logger.warning("No careers to compress: %s is not a folder", career_data)
+        return counts
+
+    folders = sorted(path for path in career_data.iterdir() if (path / "manifest.json").is_file())
+    for index, folder in enumerate(folders):
+        if stop is not None and stop.is_set():
+            logger.info("Stopped compressing careers; %d left unchecked", len(folders) - index)
+            break
+
+        try:
+            manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+            if not isinstance(manifest, dict) or manifest.get("archive_type") != "umadump-career":
+                counts.older_format += 1
+            elif not (folder / "veteran.json").is_file():
+                counts.unfinished += 1
+            elif sealed_career_path(folder).exists():
+                counts.already_sealed += 1
+            else:
+                seal_career_archive(folder)
+                counts.sealed += 1
+        except (OSError, ValueError) as exc:
+            logger.warning("career_data[%s]: could not compress: %s", folder.name, exc)
+            counts.failed += 1
+
+    logger.info("Compressed %d finished careers in %s; %d already compressed, %d unfinished (no veteran.json), "
+                "%d older archives, %d failed", counts.sealed, career_data, counts.already_sealed, counts.unfinished,
+                counts.older_format, counts.failed)
+    return counts
 
 
 def write_career_archive_snapshot(output_folder: Path, key: str, snapshot: CareerArchiveSnapshot) -> None:
-    """Persist a career observation without overwriting prior evidence."""
+    """Persist a career observation without overwriting prior evidence; seal the career once it has its veteran.
+
+    The veteran is the career's last step, so careers interrupted before it are never sealed.
+    """
 
     career_folder = output_folder / key
+    if not career_folder.exists() and sealed_career_path(career_folder).exists():
+        logger.debug("career_data[%s]: sealed and its folder removed; not recreating it", key)
+        return
+
     ensure_career_manifest(career_folder, snapshot.identity)
+    written = False
     output_path = _next_turn_snapshot_path(career_folder / "turns", snapshot.turn, snapshot.payload)
     if output_path is not None:
-        _write_immutable_career_payload(key, f"turn {snapshot.turn}", output_path, snapshot.payload)
+        written = _write_immutable_career_payload(key, f"turn {snapshot.turn}", output_path, snapshot.payload)
+
     if snapshot.log_observation is not None:
-        CareerLogManager.write(career_folder, snapshot.log_observation)
+        written |= CareerLogManager.write(career_folder, snapshot.log_observation)
+
     if snapshot.finalized_veteran is not None:
-        _save_finalized_veteran(career_folder, snapshot.finalized_veteran)
+        written |= _save_finalized_veteran(career_folder, snapshot.finalized_veteran)
+        if written or not sealed_career_path(career_folder).exists():
+            seal_career_archive(career_folder)

@@ -177,6 +177,8 @@ def _build_parser(extractor_names: tuple[str, ...]) -> tuple[argparse.ArgumentPa
     parser.add_argument("--version", action="version", version=f"%(prog)s {CURRENT_VERSION}")
     parser.add_argument("--licenses", action="store_true", help="Show licenses and source availability, then exit")
     parser.add_argument("--minidump", help="Path to full-memory .dmp or .dmp.zst minidump (offline mode)")
+    parser.add_argument("--compress-old-careers", action="store_true",
+                        help="Compress each finished career in career_data that has no .jsonl.gz yet, then exit")
     settings: dict[argparse.Action, object] = {
         parser.add_argument("--metadata-path", help="global-metadata.dat path override"): None,
         parser.add_argument("--output-dir", help="Directory for exported files and archives"): None,
@@ -308,6 +310,7 @@ def parse_args(argv: list[str] | None = None, *, extractor_names: tuple[str, ...
         _print_licenses()
         parser.exit()
     overrides = cli.pop("extractor_overrides", [])
+    compress_old_careers = cli.pop("compress_old_careers", False)
     minidump = cli.get("minidump")
     mode = "minidump" if minidump else "live"
 
@@ -315,9 +318,11 @@ def parse_args(argv: list[str] | None = None, *, extractor_names: tuple[str, ...
     try:
         config, section, changed = _load_section(path, mode, settings, extractor_names)
         values = _saved_values(section, settings, mode)
-        args = _run_arguments(path, mode, values, section["extractors"], extractor_names, cli, overrides)
+        args = _run_arguments(path, mode, values, section["extractors"], extractor_names, cli, overrides,
+                              allow_empty=compress_old_careers)
     except (OSError, ValueError) as exc:
         raise ConfigError(f"{path} ({mode}): {exc}") from exc
+    args.compress_old_careers = compress_old_careers
 
     if changed:
         try:

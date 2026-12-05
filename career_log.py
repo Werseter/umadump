@@ -245,7 +245,8 @@ class CareerLogManager:
         cls._states.clear()
 
     @classmethod
-    def write(cls, folder: Path, observation: CareerLogObservation) -> None:
+    def write(cls, folder: Path, observation: CareerLogObservation) -> bool:
+        """Reconcile the observation into log.json and events.json."""
         path = folder / "log.json"
         previous = cls._states.get(folder)
         if previous is None:
@@ -253,7 +254,8 @@ class CareerLogManager:
         state = reconcile_career_log(previous, observation)
         changed = (state.records != previous.records or state.window != previous.window
                    or state.cursor != previous.cursor or state.choice_observations != previous.choice_observations)
-        if changed or not path.exists() or not (folder / "events.json").exists():
+        write = changed or not path.exists() or not (folder / "events.json").exists()
+        if write:
             payload = {
                 "format_version": 1,
                 "archive_type": "umadump-career-rolling-log",
@@ -271,3 +273,4 @@ class CareerLogManager:
             _replace_json(path, payload)
             logger.info("career_data[%s]: updated log.json and events.json", folder.name)
         cls._states[folder] = state
+        return write

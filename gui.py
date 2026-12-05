@@ -10,8 +10,10 @@ import sys
 import tkinter as tk
 import webbrowser
 from argparse import Namespace
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 from logging.handlers import QueueHandler
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -21,6 +23,7 @@ from types import TracebackType
 from typing import cast
 
 import main as umadump
+from career_archive import CAREER_ARCHIVE_OUTPUT_FOLDER, seal_finished_careers
 from cli_config import ConfigError, config_file_path, load_live_settings, log_file_path, save_live_settings
 from gui_theme import WindowsTheme
 from logger import close_log_file, configure_logging, logger
@@ -33,17 +36,22 @@ PUMP_MILLISECONDS = 70
 
 
 class _Run(Enum):
-    """The extraction thread as the status line names it."""
+    """The worker thread as the status line names it."""
 
     STOPPED = "Stopped"
     FAILED = "Stopped with an error"
     RUNNING = "Running ({mode})"
     STOPPING = "Stopping after the current pass…"
+    COMPRESSING = "Compressing old careers…"
+    STOPPING_COMPRESSION = "Stopping after the current career…"
+
+
+_STOPPING = {_Run.RUNNING: _Run.STOPPING, _Run.COMPRESSING: _Run.STOPPING_COMPRESSION}
 
 
 @dataclass(frozen=True)
 class _Finished:
-    """The extraction thread's last message on the log queue."""
+    """The worker thread's last message on the log queue."""
 
     failed: bool
 
@@ -97,6 +105,8 @@ class UmadumpWindow:
         self.stop_button = ttk.Button(toolbar, text="Stop", command=self.stop)
         self.stop_button.pack(side="right", padx=(6, 0))
         ttk.Button(toolbar, text="Open output folder", command=self._open_output).pack(side="right")
+        self.compress_button = ttk.Button(toolbar, text="Compress old careers", command=self.compress_old_careers)
+        self.compress_button.pack(side="right", padx=(0, 6))
 
         log_panel = ttk.LabelFrame(surface, text="Live log", padding=8)
         log_panel.grid(row=1, column=0, sticky="nsew", padx=(0, 12))
@@ -150,7 +160,8 @@ class UmadumpWindow:
 
         self.reload_button.configure(state="normal" if self._idle else "disabled")
         self.start_button.configure(state="normal" if editable else "disabled")
-        self.stop_button.configure(state="normal" if self.run is _Run.RUNNING else "disabled")
+        self.compress_button.configure(state="normal" if editable else "disabled")
+        self.stop_button.configure(state="normal" if self.run in _STOPPING else "disabled")
 
     def _show_extractors(self, switches: dict[str, bool]) -> None:
         for widget in self.extractor_panel.winfo_children():
@@ -247,17 +258,31 @@ class UmadumpWindow:
         if args.output_dir is None:
             args.output_dir = str(self.directory)
 
-        self.log_file = configure_logging(args.verbose, log_file_path(), display_handler=self.display)
-        self.stop_requested.clear()  # the previous worker is joined before Start is enabled
-        self.worker = Thread(target=self._run_worker, args=(args, self.stop_requested), name="umadump-extraction")
-        self._set_run(_Run.RUNNING)
-        self.worker.start()
+        log_file = self.log_file = configure_logging(args.verbose, log_file_path(), display_handler=self.display)
+        stop = self.stop_requested
+        self._launch(_Run.RUNNING, "umadump-extraction", partial(umadump.run_session, args, log_file, stop))
 
-    def _run_worker(self, args: Namespace, stop: Event) -> None:
-        """Only this thread touches the game's memory; Tk reads what it logs from the queue."""
+    def compress_old_careers(self) -> None:
+        """Compress the finished careers in the output folder shown, like --compress-old-careers."""
+        if not self._idle or not self.config_loaded:
+            return
+
+        career_data = self._output_folder() / CAREER_ARCHIVE_OUTPUT_FOLDER
+        stop = self.stop_requested
+        self._launch(_Run.COMPRESSING, "umadump-compression",
+                     lambda: seal_finished_careers(career_data, stop).failed > 0)
+
+    def _launch(self, run: _Run, name: str, task: Callable[[], bool | None]) -> None:
+        self.stop_requested.clear()  # the previous worker is joined before the window is idle again
+        worker = self.worker = Thread(target=self._run_worker, args=(task,), name=name)
+        self._set_run(run)
+        worker.start()
+
+    def _run_worker(self, task: Callable[[], bool | None]) -> None:
+        """Only this thread touches the game's memory or the archives; Tk reads what it logs from the queue."""
         failed = False
         try:
-            umadump.run_session(args, self.log_file, stop)
+            failed = task() is True
         except Exception as error:  # the thread's boundary: report the error instead of losing the thread
             failed = True
             logger.error("%s", umadump.describe_error(error))
@@ -304,10 +329,11 @@ class UmadumpWindow:
         assert self.worker is not None
         self.worker.join()
         self.worker = None
+        extracting = self.run in (_Run.RUNNING, _Run.STOPPING)
         self._set_run(_Run.FAILED if finished.failed else _Run.STOPPED)
         if self.closing:
             self._destroy()
-        else:
+        elif extracting:  # only Start saves the settings
             self.reload_settings()
 
     def _report_callback_error(self, kind: type[BaseException], error: BaseException,
@@ -316,11 +342,11 @@ class UmadumpWindow:
         logger.debug("Exception details:", exc_info=(kind, error, trace))
 
     def stop(self) -> None:
-        if self.run is not _Run.RUNNING:
+        if (stopping := _STOPPING.get(self.run)) is None:
             return
 
         self.stop_requested.set()
-        self._set_run(_Run.STOPPING)
+        self._set_run(stopping)
 
     def close(self) -> None:
         if self._idle:

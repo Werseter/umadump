@@ -19,7 +19,7 @@ from startup import require_supported_python, wait_for_exit as _wait_for_exit
 
 require_supported_python(prompt=__name__ == "__main__")
 
-from career_archive import CAREER_ARCHIVE_OUTPUT_FOLDER, write_career_archive_snapshot
+from career_archive import CAREER_ARCHIVE_OUTPUT_FOLDER, seal_finished_careers, write_career_archive_snapshot
 from career_log import CareerLogManager
 from cli_config import ConfigError, log_file_path
 from cli_config import parse_args as _parse_args
@@ -714,10 +714,18 @@ def main() -> None:
         raise SystemExit(2) from None
 
     log_file = configure_logging(args.verbose, log_file_path())
+
+    if args.compress_old_careers:
+        output_dir = Path() if args.output_dir is None else Path(args.output_dir)
+        if seal_finished_careers(output_dir / CAREER_ARCHIVE_OUTPUT_FOLDER).failed:
+            raise SystemExit(1)
+        return
+
     stop = _SignalStop()
     # The interactive prompt keeps the default Ctrl+C, which input() needs in order to return.
     with nullcontext() if args.rerun_mode == "prompt" else _stop_on_signals(stop):
         run_session(args, log_file, stop)
+
     if args.minidump and not args.validate_only and sys.stdin.isatty():
         _wait_for_exit()
 

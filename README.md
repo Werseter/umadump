@@ -109,6 +109,9 @@ are documented in the output contract.
   dialogue. Replayed events remain separate occurrences; choice observations
   attach only to the current log heading, not to older matching titles.
 - `veteran.json`: optional finalized character attachment.
+- `career_data/<career identity>.jsonl.gz`: the whole finished career in one file,
+  written when career is finalized. The folder is left to be deleted by user.
+  `--compress-old-careers` handles it for careers finished earlier.
 
 Choice effects are captured when the client has populated an event-matched cache.
 Each cache generation is retained once at the current observed log heading; this
@@ -276,6 +279,9 @@ python main.py --validate-only
 
 # Skip the startup GitHub release lookup
 python main.py --no-update-check
+
+# Compress finished careers that have no .jsonl.gz yet, then exit
+python main.py --compress-old-careers
 ```
 
 ### Desktop window
