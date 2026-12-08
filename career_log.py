@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -223,6 +224,64 @@ def _observed_timing(state: CareerLogState, entry: CareerLogEntry, observation: 
     return timing
 
 
+def _lines_agree(first: list[str], second: list[str]) -> bool:
+    """Whether one list of lines opens the other; the shorter one's last line may be cut short."""
+    pairs = list(zip(first, second))
+    if not pairs:
+        return False
+
+    *settled, (left, right) = pairs
+    return all(a == b for a, b in settled) and (left.startswith(right) or right.startswith(left))
+
+
+def _repeats(first: dict[str, Any], heading: dict[str, Any], lines: dict[int, list[str]]) -> bool:
+    """Whether a heading repeats the one before it; a repeated command group is one the command rule left unplaced."""
+    if heading["group"] != first["group"] or heading["turn"] != first["turn"]:
+        return False
+
+    if _is_command_group(heading["group"]):
+        unplaced = "command_turn" in heading and heading["command_turn"] is None
+        if not unplaced or first.get("command_turn") is None:
+            return False
+
+    return _lines_agree(lines[first["sequence"]], lines[heading["sequence"]])
+
+
+def _replay_roots(records: list[dict[str, Any]]) -> dict[int, int]:
+    """Map each replayed heading (an event restarted mid-way) to the first occurrence it repeats."""
+    lines: dict[int, list[str]] = defaultdict(list)
+    for record in records:
+        if record["substance"] is not None:
+            lines[record["event_sequence"]].append(record["substance"]["text"])
+
+    roots: dict[int, int] = {}
+    previous: dict[str, Any] | None = None
+    for record in records:
+        if record["substance"] is not None or "turn" not in record:
+            continue
+
+        if previous is not None and _repeats(previous, record, lines):
+            roots[record["sequence"]] = roots.get(previous["sequence"], previous["sequence"])
+        previous = record
+
+    return roots
+
+
+def _mark_replays(records: list[dict[str, Any]]) -> None:
+    """Keep replay_of in step with _replay_roots, replacing records rather than mutating those states share."""
+    roots = _replay_roots(records)
+    for index, record in enumerate(records):
+        root = roots.get(record["sequence"])
+        if record["substance"] is not None or record.get("replay_of") == root:
+            continue
+
+        # replay_of goes before group and substance
+        updated = {key: value for key, value in record.items() if key not in ("replay_of", "group", "substance")}
+        if root is not None:
+            updated["replay_of"] = root
+        records[index] = {**updated, "group": record["group"], "substance": record["substance"]}
+
+
 def _retain_choice(state: CareerLogState, previous: CareerLogState, observation: CareerLogObservation) -> None:
     """Retain each cache generation once, at the current observed log heading."""
     choice = observation.choice
@@ -256,7 +315,7 @@ def reconcile_career_log(previous: CareerLogState, observation: CareerLogObserva
 
     Groups always have a heading record, including before their first substance.
     Previously retained groups have no trustworthy historical turn attribution.
-    New command headings get command_turn.
+    New command headings get command_turn, and replayed groups replay_of.
     """
     restarting = previous.restarting
     same_pool = previous.pool_address == observation.pool_address and not restarting
@@ -292,6 +351,7 @@ def reconcile_career_log(previous: CareerLogState, observation: CareerLogObserva
         state.sources[entry.source] = sequence
         state.window.append(sequence)
 
+    _mark_replays(state.records)
     current_index = state.cursor.pop("current_group_window_index", None)
     if current_index is not None and 0 <= current_index < len(state.window):
         state.cursor["current_event_sequence"] = state.window[current_index]
@@ -329,8 +389,26 @@ def _event_heading(group: dict[str, Any]) -> dict[str, Any]:
     return {"kind": kind, "title": title, "details": details}
 
 
+def _fold_replays(events: dict[int, dict[str, Any]], records: list[dict[str, Any]]) -> dict[int, int]:
+    """Fold each replayed event into its first occurrence, which keeps the fullest occurrence's text."""
+    lines = Counter(record["event_sequence"] for record in records if record["substance"] is not None)
+    roots = {record["sequence"]: record["replay_of"] for record in records if "replay_of" in record}
+    fullest = {root: root for root in roots.values()}
+    for replay, root in roots.items():
+        occurrence, first = events.pop(replay), events[root]
+        first.setdefault("replays", []).append(replay)
+        if lines[replay] > lines[fullest[root]]:
+            fullest[root] = replay
+            first["effects"] = occurrence["effects"]
+            first.pop("selections", None)
+            if "selections" in occurrence:
+                first["selections"] = occurrence["selections"]
+
+    return roots
+
+
 def career_events_payload(state: CareerLogState) -> dict[str, Any]:
-    """Project canonical log entries and stored choice-effect observations."""
+    """Project canonical log entries and stored choice-effect observations; replays fold into their first event."""
     events: dict[int, dict[str, Any]] = {}
     for record in state.records:
         event_sequence = record["event_sequence"]
@@ -349,8 +427,10 @@ def career_events_payload(state: CareerLogState) -> dict[str, Any]:
             event.setdefault("selections", []).append({"sequence": record["sequence"], "text": substance["text"],
                                                        **timing})
 
+    roots = _fold_replays(events, state.records)
     for choice in state.choice_observations:
-        events[choice["event_sequence"]].setdefault("choice_observations", []).append(choice)
+        event_sequence = choice["event_sequence"]
+        events[roots.get(event_sequence, event_sequence)].setdefault("choice_observations", []).append(choice)
 
     return {
         "archive_type": "umadump-career-events",

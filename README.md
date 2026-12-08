@@ -106,10 +106,10 @@ are documented in the output contract.
   `entries`. Rewards describe possible choice effects, not the selected outcome.
   Unchosen option text and button order are not captured. Training, rest, outing
   and infirmary headings carry `command_turn`, the turn of their command (`null`
-  if unclear).
+  if unclear); events replayed after a restart carry `replay_of`.
 - `events.json`: a projection of those entries and observations, without story
-  dialogue. Replayed events remain separate occurrences; choice observations
-  attach only to the current log heading, not to older matching titles.
+  dialogue. Replays fold into their first occurrence. Choice observations attach
+  only to the current log heading, not to older matching titles.
 - `veteran.json`: optional finalized character attachment.
 - `career_data/<career identity>.jsonl.gz`: the whole finished career in one file,
   written when career is finalized. The folder is left to be deleted by user.
