@@ -597,7 +597,10 @@ def is_career_data_ready(data: CareerDataExtractionData) -> bool:
     if not (command_lists_dict := home_info.contents.fields.turnInfoListDic):
         return False
 
-    return (first_command_list := command_lists_dict.contents.first()) is not None and bool(first_command_list.value)
+    if (first_command_list := command_lists_dict.contents.first()) is None or not first_command_list.value:
+        return False
+
+    return len(first_command_list.value.contents) > 0
 
 
 def resolve_career_snapshot(context: ExtractorContext) -> Optional[CareerDataExtractionData]:
