@@ -104,7 +104,9 @@ are documented in the output contract.
   groups. Separate `choice_observations` retain the API-shaped event metadata and
   `choice_reward_array` from its matching reward cache, without altering the raw
   `entries`. Rewards describe possible choice effects, not the selected outcome.
-  Unchosen option text and button order are not captured.
+  Unchosen option text and button order are not captured. Training, rest, outing
+  and infirmary headings carry `command_turn`, the turn of their command (`null`
+  if unclear).
 - `events.json`: a projection of those entries and observations, without story
   dialogue. Replayed events remain separate occurrences; choice observations
   attach only to the current log heading, not to older matching titles.
