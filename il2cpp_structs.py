@@ -164,8 +164,8 @@ class RuntimeIl2CppClass(CStructureDataclass):
     fields: C_Ptr[FieldInfo]
     _ignored_6: ArrayType[C_UDeclPtr, L[6]]  # events … interfaceOffsets
     static_fields: C_VoidPtr
-    _ignored_7: ArrayType[C_UDeclPtr, L[4]]  # rgctx_data … initializationExceptionGCHandle
-    _ignored_8: ArrayType[c_uint32, L[2]]  # cctor_started, cctor_finished_or_no_cctor
+    _ignored_7: ArrayType[C_UDeclPtr, L[3]]  # rgctx_data, typeHierarchy, unity_user_data
+    _ignored_8: ArrayType[c_uint32, L[3]]  # initializationExceptionGCHandle, cctor_started, cctor_finished_or_no_cctor
     _ignored_9: c_uint64  # cctor_thread
     _ignored_10: C_UDeclPtr  # genericContainerHandle
     _ignored_11: ArrayType[c_uint32, L[4]]  # instance_size … element_size
@@ -176,7 +176,7 @@ class RuntimeIl2CppClass(CStructureDataclass):
     _ignored_16: ArrayType[c_uint16, L[2]]  # method_count, property_count
     field_count: C_Int[c_uint16]
     _ignored_17: ArrayType[c_uint16, L[5]]  # event_count … interface_offsets_count
-    _ignored_18: ArrayType[c_uint8, L[7]]  # typeHierarchyDepth … bitflags2
+    _ignored_18: ArrayType[c_uint8, L[7]]  # typeHierarchyDepth … packingSize
     _ignored_19: ArrayType[VirtualInvokeData, L[0]]  # vtable (flexible array member)
 
     @property
