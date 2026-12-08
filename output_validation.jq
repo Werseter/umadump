@@ -65,7 +65,10 @@ def friend_data_api:
             (.leader_chara_id, .leader_chara_dress_id, .partner_chara_id, .rank_score,
              .team_stadium_win_count, .single_mode_play_count, .team_evaluation_point) = 0 |
             .user_trained_chara |= (.trained_chara_id = 0) |
+            # client can't tell if left or never in club, add dummy
+            .viewer_id as $viewer_id |
             .circle_user |= (
+                (. // {"viewer_id": $viewer_id, "circle_id": 0}) |
                 .membership = 0 |
                 (.join_time, .penalty_end_time, .item_request_end_time) = "0000-00-00 00:00:00" |
                 .last_check_post_id = 0 |
