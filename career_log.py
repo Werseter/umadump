@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -21,6 +22,8 @@ _COMMAND_GROUP_TYPES = {
 }
 _MENU_TURNS_KEPT = 4
 _RESTART_OVERLAP_MINIMUM = 3  # entries, and distinct lines among them, before a restart reuses saved records
+_REPLACE_RETRIES = 10  # a reader holding a file open on Windows blocks replacing it while it reads
+_REPLACE_RETRY_SECONDS = 0.05
 _COLOR_TAG = re.compile(r"</?color(?:=[^>]+)?>")
 
 type _Menus = dict[int, frozenset[tuple[int, int]]]
@@ -457,7 +460,14 @@ def _log_payload(state: CareerLogState) -> dict[str, Any]:
 def _replace_json(path: Path, payload: dict[str, Any]) -> None:
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-    temporary.replace(path)
+    for _ in range(_REPLACE_RETRIES):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError:
+            time.sleep(_REPLACE_RETRY_SECONDS)
+
+    temporary.replace(path)  # still held, or not writable: the pass fails and the next one writes again
 
 
 class CareerLogManager:
