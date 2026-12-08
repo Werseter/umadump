@@ -23,7 +23,7 @@ from urllib.request import Request, urlopen
 
 from logger import logger
 
-CURRENT_VERSION = "2.14.0"
+CURRENT_VERSION = "2.15.0"
 GITHUB_REPOSITORY = "Werseter/umadump"
 RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases?per_page=20"
 HTTP_USER_AGENT = f"umadump/{CURRENT_VERSION} (+https://github.com/{GITHUB_REPOSITORY})"
