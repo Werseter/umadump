@@ -207,7 +207,7 @@ def _decode_obscured_idle_single_mode_progress_log_info(progress: ObscuredIdleSi
         "succession_factor_gain_array": [
             _decode_idle_single_mode_succession_factor_gain(sf.contents) for sf in f.successionFactorGainArray],
         "race_history_array": [_decode_idle_single_mode_race_history_entry(r.contents) for r in f.raceHistoryArray],
-        "gain_skill_id_array": [id.value for id in f.gainSkillIdArray],
+        "gain_skill_id_array": [skill_id.value for skill_id in f.gainSkillIdArray],
         "total_skill_point": f.totalSkillPoint.value,
     }
 

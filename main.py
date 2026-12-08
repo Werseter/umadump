@@ -736,8 +736,8 @@ if __name__ == "__main__":
     except KeyboardInterrupt:  # a second stop signal, or Ctrl+C at the prompt
         logger.info("Stopped at once")
         raise SystemExit(130) from None
-    except (RuntimeError, OSError, ValueError) as error:
-        logger.error("%s", describe_error(error))
+    except (RuntimeError, OSError, ValueError) as exc:
+        logger.error("%s", describe_error(exc))
         logger.debug("Exception details:", exc_info=True)
         if sys.stdin.isatty():
             _wait_for_exit()
