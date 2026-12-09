@@ -10,7 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from game_structs.enums import SingleModeLogGroupType, SingleModePlayingState, StoryLogInfoType, TrainingCommandId
+from game_structs.enums import (SingleModeEventPlayTiming, SingleModeLogGroupType, SingleModePlayingState,
+                                StoryLogInfoType, TrainingCommandId)
 from logger import logger
 
 _COMMAND_GROUP_TYPES = frozenset({SingleModeLogGroupType.TrainingEvent, SingleModeLogGroupType.RestEvent,
@@ -23,10 +24,27 @@ _STORY_GROUP_TYPES = frozenset({SingleModeLogGroupType.MainCharaEvent, SingleMod
 # Groups that are never their turn's action, a command or race
 _SIDE_GROUP_TYPES = frozenset({SingleModeLogGroupType.ShopItemUseEvent, SingleModeLogGroupType.LiveSkillGet,
                                SingleModeLogGroupType.VenusSpirit})
+# Whether events of a play timing play after their turn's action (True) or before it; other timings are not counted
+_TIMING_AFTER_ACTION: dict[int, bool] = {
+    SingleModeEventPlayTiming.TurnStart: False,
+    SingleModeEventPlayTiming.RaceStart: False,
+    SingleModeEventPlayTiming.RaceEnd: True,
+    SingleModeEventPlayTiming.CommandStart: True,
+    SingleModeEventPlayTiming.Continue: False,
+    SingleModeEventPlayTiming.MiniGameEnd: True,
+    SingleModeEventPlayTiming.TeamRaceEnd: True,
+    SingleModeEventPlayTiming.TeamRaceAfterEvent: True,
+    SingleModeEventPlayTiming.TeamRaceAfterTeamParameterRankUp: False,
+    SingleModeEventPlayTiming.LiveEnd: True,
+    SingleModeEventPlayTiming.GRSEnd: True,
+}
 _RESTART_OVERLAP_MINIMUM = 3  # entries, and distinct lines among them, before a restart reuses saved records
 _REPLACE_RETRIES = 10  # a reader holding a file open on Windows blocks replacing it while it reads
 _REPLACE_RETRY_SECONDS = 0.05
 _COLOR_TAG = re.compile(r"</?color(?:=[^>]+)?>")
+
+# (turn, event_id, story_id, whether it plays after the turn's action)
+type _KnownEvents = set[tuple[int, int, int, bool]]
 
 
 @dataclass(frozen=True)
@@ -53,6 +71,18 @@ class CareerChoiceObservation:
 
 
 @dataclass(frozen=True)
+class CareerLogEvent:
+    """An event the server delivered, the same one while it waits to play (pending) and once its story began."""
+
+    address: int
+    event_id: int
+    story_id: int
+    play_timing: int
+    pending: bool = field(compare=False)
+    entry: int = field(default=0, compare=False)  # once begun: the object the game makes on entering its story
+
+
+@dataclass(frozen=True)
 class CareerLogObservation:
     """One pass's view of the log pool and its cursor."""
 
@@ -62,11 +92,12 @@ class CareerLogObservation:
     cursor: dict[str, Any]
     entries: tuple[CareerLogEntry, ...]
     choice: CareerChoiceObservation | None = None
+    events: tuple[CareerLogEvent, ...] = ()
 
 
 @dataclass
 class CareerLogState:
-    """The reconciled log, with this session's source identities."""
+    """The reconciled log, with this session's source identities and events."""
 
     records: list[dict[str, Any]] = field(default_factory=list)
     window: list[int] = field(default_factory=list)
@@ -77,7 +108,11 @@ class CareerLogState:
     choice_observations: list[dict[str, Any]] = field(default_factory=list)
     choice_sources: set[tuple[int, int, int]] = field(default_factory=set)
     observed_turn: int = 0  # by the last pass
-    action_turn: int | None = None  # of the last command or race
+    observed_events: set[CareerLogEvent] = field(default_factory=set)  # waiting, since a story was last entered
+    begun_event: CareerLogEvent | None = None  # the last one seen
+    known_events: _KnownEvents = field(default_factory=set)  # the observed ones whose turn is clear
+    action_turn: int | None = None  # of the last command or race, with the story headings since
+    unsettled_stories: list[int] = field(default_factory=list)
 
 
 def _load_log(path: Path) -> CareerLogState:
@@ -149,6 +184,43 @@ def _is_command_group(group: dict[str, Any]) -> bool:
     return group["type"]["value"] in _COMMAND_GROUP_TYPES
 
 
+def _event_turn(previous: CareerLogState, observation: CareerLogObservation, event: CareerLogEvent) -> int | None:
+    """Return the turn of an event this pass sees, unless it is unclear or the event's play timing is not counted."""
+    after_action = _TIMING_AFTER_ACTION.get(event.play_timing)
+    if after_action is None:
+        return None
+
+    at_turn_start = observation.playing_state == SingleModePlayingState.TurnStart
+    turn = observation.turn - 1 if after_action and at_turn_start else observation.turn
+    if event.pending:
+        turn_is_clear = turn == observation.turn  # an event after the action can't wait before it: a torn read
+    else:  # its story began at some point since the last pass
+        turn_is_clear = previous.observed_turn == turn or not after_action and previous.action_turn == turn - 1
+
+    return turn if turn_is_clear else None
+
+
+def _same_entry(event: CareerLogEvent | None, other: CareerLogEvent | None) -> bool:
+    """Whether two begun events are one entry into a story; entering one again makes a new entry."""
+    return event == other and (event is None or other is not None and event.entry == other.entry)
+
+
+def _see_events(previous: CareerLogState, observation: CareerLogObservation) -> _KnownEvents:
+    """Add the events this pass sees to those counted, if their turn is clear."""
+    known = set(previous.known_events)
+    for event in observation.events:
+        # A begun event is new unless the last pass saw its entry, or saw it waiting since; a pending one may be a
+        # recurring story's, at a reused address
+        if not event.pending and (event in previous.observed_events or _same_entry(event, previous.begun_event)):
+            continue
+
+        turn = _event_turn(previous, observation, event)
+        if turn is not None:
+            known.add((turn, event.event_id, event.story_id, _TIMING_AFTER_ACTION[event.play_timing]))
+
+    return known
+
+
 def _session_action_turn(records: list[dict[str, Any]], observation: CareerLogObservation) -> int | None:
     """Return the turn of the last action when a session starts, if the saved log has it."""
     action_turn: int | None = 0
@@ -159,6 +231,38 @@ def _session_action_turn(records: list[dict[str, Any]], observation: CareerLogOb
 
     last = observation.turn - (observation.playing_state == SingleModePlayingState.TurnStart)
     return action_turn if action_turn is not None and action_turn >= last else None
+
+
+def _story_turns(action_turn: int, seen_turns: list[int], known_events: _KnownEvents) -> list[int | None]:
+    """Return the turns of the stories logged after a turn's action: first that turn's, then the next turn's."""
+    on_time = seen_turns.count(action_turn)
+    same_turn = sum(after_action and turn == action_turn for turn, *_, after_action in known_events)
+    next_turn = sum(not after_action and turn == action_turn + 1 for turn, *_, after_action in known_events)
+
+    # Stories between the counted ones stay unclear, as do all late ones if the counts clash
+    same_until, next_from = max(on_time, same_turn), len(seen_turns) - next_turn
+    if same_until > next_from or any(turn - action_turn not in (0, 1) for turn in seen_turns):
+        same_until, next_from = on_time, len(seen_turns)
+
+    return [action_turn if index < same_until else None if index < next_from else action_turn + 1
+            for index in range(len(seen_turns))]
+
+
+def _settle_stories(state: CareerLogState, action_turn: int | None) -> None:
+    """Settle the stories logged since the last action, before a new one."""
+    if action_turn is not None and action_turn == state.action_turn:
+        return  # a scenario race after its turn's command or race
+
+    if state.action_turn is not None and action_turn is not None:
+        stories = [state.records[sequence - 1] for sequence in state.unsettled_stories]
+        turns = _story_turns(state.action_turn, [story["turn"] for story in stories], state.known_events)
+        for story, turn in zip(stories, turns):
+            if story["event_turn"] is None:
+                state.records[story["sequence"] - 1] = {**story, "event_turn": turn}
+    elif action_turn is not None:  # this turn's events may have followed an unclear action, whose stories are dropped
+        state.known_events = {known for known in state.known_events if known[0] != action_turn}
+
+    state.action_turn, state.unsettled_stories = action_turn, []
 
 
 def _command_turn(state: CareerLogState, previous: CareerLogState, observation: CareerLogObservation,
@@ -182,7 +286,7 @@ def _race_turn(previous: CareerLogState, observation: CareerLogObservation) -> i
 
 def _observed_timing(state: CareerLogState, previous: CareerLogState, entry: CareerLogEntry,
                      observation: CareerLogObservation) -> dict[str, Any]:
-    """When a new record was first seen; a heading also gets the turn of its command or race."""
+    """When a new record was first seen; a heading also gets the turn of its command, or of its race or story."""
     timing: dict[str, Any] = {"turn": observation.turn,
                               "playing_state": SingleModePlayingState(observation.playing_state).name}
     if entry.substance is not None:
@@ -195,10 +299,17 @@ def _observed_timing(state: CareerLogState, previous: CareerLogState, entry: Car
             logger.warning("Career log: no command turn for the %s seen at turn %d",
                            entry.group["type"]["name"], observation.turn)
 
-        timing["command_turn"] = state.action_turn = command_turn
+        timing["command_turn"] = command_turn
+        _settle_stories(state, command_turn)
     elif kind == SingleModeLogGroupType.RaceEvent:
-        timing["event_turn"] = state.action_turn = _race_turn(previous, observation)
-    elif kind not in _STORY_GROUP_TYPES | _SIDE_GROUP_TYPES:
+        race_turn = _race_turn(previous, observation)
+        timing["event_turn"] = race_turn
+        _settle_stories(state, race_turn)
+    elif kind in _STORY_GROUP_TYPES:
+        on_time = observation.turn in (1, state.action_turn)  # any other turn may have moved on first
+        timing["event_turn"] = observation.turn if on_time else None
+        state.unsettled_stories.append(len(state.records) + 1)
+    elif kind not in _SIDE_GROUP_TYPES:
         state.action_turn = None  # a group type new to umadump may be an action
 
     return timing
@@ -294,16 +405,23 @@ def reconcile_career_log(previous: CareerLogState, observation: CareerLogObserva
 
     Groups always have a heading record, including before their first substance.
     Previously retained groups have no trustworthy historical turn attribution.
-    New command headings get command_turn, race headings event_turn, and replayed groups replay_of.
+    New command headings get command_turn, story and race headings event_turn, and replayed groups replay_of.
     """
     restarting = previous.restarting
     same_pool = previous.pool_address == observation.pool_address and not restarting
     sources = previous.sources if same_pool else {}
     overlap = _restart_overlap(previous, observation.entries) if restarting else []
+    begun_event = next((event for event in observation.events if not event.pending), previous.begun_event)
+    # Entering a story forgets the events seen waiting before it: a later event may reuse their address
+    seen_events = previous.observed_events if _same_entry(begun_event, previous.begun_event) else set()
     state = CareerLogState(records=list(previous.records), pool_address=observation.pool_address, restarting=False,
                            cursor=dict(observation.cursor), choice_observations=list(previous.choice_observations),
                            choice_sources=set(previous.choice_sources) if same_pool else set(),
-                           observed_turn=observation.turn, action_turn=previous.action_turn)
+                           observed_turn=observation.turn,
+                           observed_events=seen_events | {event for event in observation.events if event.pending},
+                           begun_event=begun_event,
+                           known_events=_see_events(previous, observation), action_turn=previous.action_turn,
+                           unsettled_stories=list(previous.unsettled_stories))
     if sources and sources.keys().isdisjoint(entry.source for entry in observation.entries):
         state.action_turn = None  # the game emptied its log, perhaps with headings not seen
 

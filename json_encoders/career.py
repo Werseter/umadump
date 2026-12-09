@@ -4,12 +4,12 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from typing import Any, TYPE_CHECKING, TypeAlias
 
-from career_log import CareerChoiceObservation, CareerLogEntry, CareerLogObservation
+from career_log import CareerChoiceObservation, CareerLogEntry, CareerLogEvent, CareerLogObservation
 from ctypes_utils import C_Ptr
 from game_structs.collections import GenericArrayPtr, GenericDictionary, GenericList
-from game_structs.enums import (BgSeason, SingleModeCommandType, SingleModeLiveGainParameterType,
-                                SingleModeLogGroupType, SingleModeParameterType, SingleModePlayingState,
-                                SingleModeScenarioId, TEAM_RACE_PLAYING_STATES)
+from game_structs.enums import (BgSeason, SingleModeCommandType, SingleModeEventPlayTiming,
+                                SingleModeLiveGainParameterType, SingleModeLogGroupType, SingleModeParameterType,
+                                SingleModePlayingState, SingleModeScenarioId, TEAM_RACE_PLAYING_STATES)
 from game_structs.master_data import MasterSingleModeWinsSaddleSingleModeWinsSaddleObject
 from game_structs.obscured import ObscuredInt
 from game_structs.race import (CharaRaceRewardObject, RaceHorseDataObject, RaceHorseDataRaceResultObject,
@@ -301,7 +301,7 @@ def _decode_pending_succession_event(succession: WorkSingleModeDataSuccessionEve
         "event_id": f.eventId.value,
         "chara_id": f.charaId.value,
         "story_id": _SUCCESSION_STORY_ID,
-        "play_timing": 1,
+        "play_timing": SingleModeEventPlayTiming.TurnStart,
         "event_contents_info": {
             "support_card_id": 0,
             "show_clear": 0,
@@ -1720,6 +1720,25 @@ def _decode_career_choices(sources: CareerChoiceSources | None, is_team: bool) -
     return CareerChoiceObservation(source, _decode_pending_event(sources.event, is_team), rewards)
 
 
+def _decode_log_event(event: C_Ptr[WorkSingleModeDataEventInfoObject], *, entry: int = 0) -> CareerLogEvent:
+    """Decode an event waiting to play, or with the entry into its story a begun one."""
+    f = event.contents.fields
+    return CareerLogEvent(event.address, f.eventId.value, f.storyId.value, f.playTiming.value, not entry, entry)
+
+
+def _decode_log_events(data: CareerDataExtractionData) -> tuple[CareerLogEvent, ...]:
+    """Return the events waiting to play and the last one whose story the game entered."""
+    events = [_decode_log_event(event) for event in _iter_pending_events(data.career)]
+    if succession := data.career.fields.successionEventInfo:
+        events.append(CareerLogEvent(succession.address, succession.contents.fields.eventId.value, _SUCCESSION_STORY_ID,
+                                     SingleModeEventPlayTiming.TurnStart, pending=True))
+
+    if (accessor := data.event_accessor()) and (entered := accessor.contents.fields.eventInfo):
+        events.append(_decode_log_event(entered, entry=accessor.address))
+
+    return tuple(events)
+
+
 def decode_career_log(data: CareerDataExtractionData) -> CareerLogObservation | None:
     fields = data.career.fields
     if not (pool_ptr := fields.groupLogPool):
@@ -1759,7 +1778,7 @@ def decode_career_log(data: CareerDataExtractionData) -> CareerLogObservation | 
     is_team = fields.character.contents.fields.scenarioId.value == SingleModeScenarioId.TeamRace
     choice = _decode_career_choices(data.choice_sources(), is_team)
     return CareerLogObservation(pool_ptr.address, fields.totalTurnNum.value, fields.playingState.value,
-                                cursor, tuple(entries), choice)
+                                cursor, tuple(entries), choice, _decode_log_events(data))
 
 
 def decode_career_data(data: CareerDataExtractionData) -> dict[str, Any]:
