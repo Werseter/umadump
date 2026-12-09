@@ -8,8 +8,8 @@ from career_log import CareerChoiceObservation, CareerLogEntry, CareerLogObserva
 from ctypes_utils import C_Ptr
 from game_structs.collections import GenericArrayPtr, GenericDictionary, GenericList
 from game_structs.enums import (BgSeason, SingleModeCommandType, SingleModeLiveGainParameterType,
-                                SingleModeParameterType, SingleModePlayingState, SingleModeScenarioId,
-                                TEAM_RACE_PLAYING_STATES)
+                                SingleModeLogGroupType, SingleModeParameterType, SingleModePlayingState,
+                                SingleModeScenarioId, TEAM_RACE_PLAYING_STATES)
 from game_structs.master_data import MasterSingleModeWinsSaddleSingleModeWinsSaddleObject
 from game_structs.obscured import ObscuredInt
 from game_structs.race import (CharaRaceRewardObject, RaceHorseDataObject, RaceHorseDataRaceResultObject,
@@ -1727,7 +1727,7 @@ def decode_career_log(data: CareerDataExtractionData) -> CareerLogObservation | 
         if group_ptr.address == pool.currentGroup.address:
             current_sequence = len(entries)
         payload = {
-            "type": {"value": group.groupType, "name": group.groupType.name},
+            "type": {"value": group.groupType, "name": SingleModeLogGroupType.value_to_name(group.groupType)},
             "event_title": group.eventTitle.value_or(),
             "dress_id": group.dressId,
             "gender_id": group.genderId,
