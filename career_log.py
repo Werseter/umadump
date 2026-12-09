@@ -10,23 +10,23 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from game_structs.enums import (SingleModeCommandType, SingleModeLogGroupType, SingleModePlayingState, StoryLogInfoType,
-                                TrainingCommandId)
+from game_structs.enums import SingleModeLogGroupType, SingleModePlayingState, StoryLogInfoType, TrainingCommandId
 from logger import logger
 
-# Command log groups besides training, by the command type that adds them
-_COMMAND_GROUP_TYPES = {
-    SingleModeLogGroupType.RestEvent: SingleModeCommandType.Holiday,
-    SingleModeLogGroupType.OutingEvent: SingleModeCommandType.Outing,
-    SingleModeLogGroupType.HealthRoomEvent: SingleModeCommandType.Hospital,
-}
-_MENU_TURNS_KEPT = 4
+_COMMAND_GROUP_TYPES = frozenset({SingleModeLogGroupType.TrainingEvent, SingleModeLogGroupType.RestEvent,
+                                  SingleModeLogGroupType.OutingEvent, SingleModeLogGroupType.HealthRoomEvent})
+# Commands logged after the server replies, so never at the start of their own turn
+_LOGGED_AFTER_REPLY = frozenset({SingleModeLogGroupType.TrainingEvent, SingleModeLogGroupType.OutingEvent})
+_STORY_GROUP_TYPES = frozenset({SingleModeLogGroupType.MainCharaEvent, SingleModeLogGroupType.SupportCharaEvent,
+                                SingleModeLogGroupType.MainScenarioEvent, SingleModeLogGroupType.TypicalCharaEvent,
+                                SingleModeLogGroupType.TypicalCharaNoIconEvent})
+# Groups that are never their turn's action, a command or race
+_SIDE_GROUP_TYPES = frozenset({SingleModeLogGroupType.ShopItemUseEvent, SingleModeLogGroupType.LiveSkillGet,
+                               SingleModeLogGroupType.VenusSpirit})
 _RESTART_OVERLAP_MINIMUM = 3  # entries, and distinct lines among them, before a restart reuses saved records
 _REPLACE_RETRIES = 10  # a reader holding a file open on Windows blocks replacing it while it reads
 _REPLACE_RETRY_SECONDS = 0.05
 _COLOR_TAG = re.compile(r"</?color(?:=[^>]+)?>")
-
-type _Menus = dict[int, frozenset[tuple[int, int]]]
 
 
 @dataclass(frozen=True)
@@ -64,28 +64,9 @@ class CareerLogObservation:
     choice: CareerChoiceObservation | None = None
 
 
-@dataclass(frozen=True)
-class CareerCommandMenu:
-    """Enabled commands and race turns of the snapshot taken with a log observation."""
-
-    turn: int
-    commands: frozenset[tuple[int, int]]  # enabled (command_type, command_id)
-    race_turns: frozenset[int]
-
-
-def career_command_menu(payload: dict[str, Any]) -> CareerCommandMenu:
-    """Read the enabled commands and race turns from an API-shaped career snapshot."""
-    common = payload["single_mode_load_common"]
-    commands = frozenset((command["command_type"], command["command_id"])
-                         for command in common["home_info"]["command_info_array"] if command["is_enable"])
-
-    return CareerCommandMenu(common["chara_info"]["turn"], commands,
-                             frozenset(race["turn"] for race in common["race_history"]))
-
-
 @dataclass
 class CareerLogState:
-    """The reconciled log, with this session's source identities and command menus."""
+    """The reconciled log, with this session's source identities."""
 
     records: list[dict[str, Any]] = field(default_factory=list)
     window: list[int] = field(default_factory=list)
@@ -95,9 +76,8 @@ class CareerLogState:
     cursor: dict[str, Any] = field(default_factory=dict)
     choice_observations: list[dict[str, Any]] = field(default_factory=list)
     choice_sources: set[tuple[int, int, int]] = field(default_factory=set)
-    command_menus: _Menus = field(default_factory=dict)  # this session's recent turns
-    first_session_turn: int = 0
-    last_command_turn: int = 0
+    observed_turn: int = 0  # by the last pass
+    action_turn: int | None = None  # of the last command or race
 
 
 def _load_log(path: Path) -> CareerLogState:
@@ -129,10 +109,8 @@ def _load_log(path: Path) -> CareerLogState:
                 or not 1 <= choice["event_sequence"] <= len(records)):
             raise ValueError(f"Invalid career choice sequence: {path}")
 
-    last_command_turn = max((record["command_turn"] for record in records if record.get("command_turn") is not None),
-                            default=0)
     return CareerLogState(records=records, window=window, cursor=payload.get("cursor", {}),
-                          choice_observations=choices, last_command_turn=last_command_turn)
+                          choice_observations=choices)
 
 
 def _same_payload(record: dict[str, Any], entry: CareerLogEntry) -> bool:
@@ -168,62 +146,61 @@ def _existing_sequence(previous: CareerLogState, entry: CareerLogEntry, position
 
 
 def _is_command_group(group: dict[str, Any]) -> bool:
-    kind = group["type"]["value"]
-    return kind == SingleModeLogGroupType.TrainingEvent or kind in _COMMAND_GROUP_TYPES
+    return group["type"]["value"] in _COMMAND_GROUP_TYPES
 
 
-def _offers_command(group: dict[str, Any], commands: frozenset[tuple[int, int]]) -> bool:
-    kind = group["type"]["value"]
-    if kind == SingleModeLogGroupType.TrainingEvent:
-        return any(command_id == group["training_kind"] for _, command_id in commands)
+def _session_action_turn(records: list[dict[str, Any]], observation: CareerLogObservation) -> int | None:
+    """Return the turn of the last action when a session starts, if the saved log has it."""
+    action_turn: int | None = 0
+    for record in records:
+        kind = record["group"]["type"]["value"]
+        if record["substance"] is None and kind not in _STORY_GROUP_TYPES | _SIDE_GROUP_TYPES:
+            action_turn = record.get("command_turn", record.get("event_turn"))
 
-    return any(command_type == _COMMAND_GROUP_TYPES[kind] for command_type, _ in commands)
-
-
-def career_command_turn(group: dict[str, Any], turn: int, menus: _Menus, race_turns: frozenset[int],
-                        last_command_turn: int, first_session_turn: int) -> tuple[int | None, int]:
-    """Return the turn whose command added a group seen at ``turn`` (None if unclear) and the last turn taken."""
-    earlier = turn - 1
-    if last_command_turn < earlier and first_session_turn <= earlier and earlier not in menus:
-        return None, turn  # the earlier turn went unseen and may own the group
-
-    # A group shows up on its command's turn or one later: the earlier turn wins while it offered the command and
-    # has no group yet. Race turns only when nothing else fits, as some scenario races run beside a command.
-    candidates = [candidate for candidate in (earlier, turn)
-                  if candidate > last_command_turn and candidate in menus and _offers_command(group, menus[candidate])]
-    if not candidates:
-        return None, last_command_turn
-
-    command_turn = next((candidate for candidate in candidates if candidate not in race_turns), candidates[0])
-    return command_turn, command_turn
+    last = observation.turn - (observation.playing_state == SingleModePlayingState.TurnStart)
+    return action_turn if action_turn is not None and action_turn >= last else None
 
 
-def _session_menus(previous: CareerLogState, menu: CareerCommandMenu) -> _Menus:
-    """Add the observed menu to this session's recent ones; a restart starts a new session."""
-    menus: _Menus = {}
-    if not previous.restarting:
-        menus.update(previous.command_menus)
+def _command_turn(state: CareerLogState, previous: CareerLogState, observation: CareerLogObservation,
+                  kind: int) -> int | None:
+    """Return the turn of a command whose heading this pass sees first, unless it is unclear."""
+    after_reply = kind in _LOGGED_AFTER_REPLY
+    last = observation.turn - (after_reply and observation.playing_state == SingleModePlayingState.TurnStart)
+    if state.action_turn is not None:  # every turn has one action, so this is the one after the last
+        turn = state.action_turn + 1
+        return turn if min(previous.observed_turn, last) <= turn <= last else None
 
-    menus[menu.turn] = menus.get(menu.turn, frozenset()) | menu.commands
-    return {turn: commands for turn, commands in menus.items() if turn > menu.turn - _MENU_TURNS_KEPT}
+    # The heading came after the last pass, and after a reply that may have moved the turn on
+    return last if previous.observed_turn - after_reply >= last else None
 
 
-def _observed_timing(state: CareerLogState, entry: CareerLogEntry, observation: CareerLogObservation,
-                     race_turns: frozenset[int]) -> dict[str, Any]:
-    """When a new record was first seen; a command heading also gets the turn of its command."""
+def _race_turn(previous: CareerLogState, observation: CareerLogObservation) -> int | None:
+    """Return the turn of a race whose result this pass sees first, unless a missed turn makes it unclear."""
+    last = observation.turn - (observation.playing_state == SingleModePlayingState.TurnStart)
+    return last if previous.observed_turn >= last else None
+
+
+def _observed_timing(state: CareerLogState, previous: CareerLogState, entry: CareerLogEntry,
+                     observation: CareerLogObservation) -> dict[str, Any]:
+    """When a new record was first seen; a heading also gets the turn of its command or race."""
     timing: dict[str, Any] = {"turn": observation.turn,
                               "playing_state": SingleModePlayingState(observation.playing_state).name}
-    if entry.substance is not None or not _is_command_group(entry.group):
+    if entry.substance is not None:
         return timing
 
-    command_turn, state.last_command_turn = career_command_turn(
-            entry.group, observation.turn, state.command_menus, race_turns, state.last_command_turn,
-            state.first_session_turn)
-    if command_turn is None:
-        logger.warning("Career log: no command turn for the %s seen at turn %d",
-                       entry.group["type"]["name"], observation.turn)
+    kind = entry.group["type"]["value"]
+    if _is_command_group(entry.group):
+        command_turn = _command_turn(state, previous, observation, kind)
+        if command_turn is None:
+            logger.warning("Career log: no command turn for the %s seen at turn %d",
+                           entry.group["type"]["name"], observation.turn)
 
-    timing["command_turn"] = command_turn
+        timing["command_turn"] = state.action_turn = command_turn
+    elif kind == SingleModeLogGroupType.RaceEvent:
+        timing["event_turn"] = state.action_turn = _race_turn(previous, observation)
+    elif kind not in _STORY_GROUP_TYPES | _SIDE_GROUP_TYPES:
+        state.action_turn = None  # a group type new to umadump may be an action
+
     return timing
 
 
@@ -312,13 +289,12 @@ def _retain_choice(state: CareerLogState, previous: CareerLogState, observation:
     })
 
 
-def reconcile_career_log(previous: CareerLogState, observation: CareerLogObservation,
-                         menu: CareerCommandMenu) -> CareerLogState:
+def reconcile_career_log(previous: CareerLogState, observation: CareerLogObservation) -> CareerLogState:
     """Source identity wins during a run; repeated text at a new source stays repeated.
 
     Groups always have a heading record, including before their first substance.
     Previously retained groups have no trustworthy historical turn attribution.
-    New command headings get command_turn, and replayed groups replay_of.
+    New command headings get command_turn, race headings event_turn, and replayed groups replay_of.
     """
     restarting = previous.restarting
     same_pool = previous.pool_address == observation.pool_address and not restarting
@@ -327,9 +303,9 @@ def reconcile_career_log(previous: CareerLogState, observation: CareerLogObserva
     state = CareerLogState(records=list(previous.records), pool_address=observation.pool_address, restarting=False,
                            cursor=dict(observation.cursor), choice_observations=list(previous.choice_observations),
                            choice_sources=set(previous.choice_sources) if same_pool else set(),
-                           command_menus=_session_menus(previous, menu),
-                           first_session_turn=observation.turn if restarting else previous.first_session_turn,
-                           last_command_turn=previous.last_command_turn)
+                           observed_turn=observation.turn, action_turn=previous.action_turn)
+    if sources and sources.keys().isdisjoint(entry.source for entry in observation.entries):
+        state.action_turn = None  # the game emptied its log, perhaps with headings not seen
 
     event_sequence = 0
     for position, entry in enumerate(observation.entries):
@@ -347,12 +323,15 @@ def reconcile_career_log(previous: CareerLogState, observation: CareerLogObserva
             if restarting:
                 timing: dict[str, Any] = {"preexisting": True}
             else:
-                timing = _observed_timing(state, entry, observation, menu.race_turns)
+                timing = _observed_timing(state, previous, entry, observation)
             state.records.append({"sequence": sequence, "event_sequence": event_sequence, **timing,
                                   "group": entry.group, "substance": entry.substance})
 
         state.sources[entry.source] = sequence
         state.window.append(sequence)
+
+    if restarting:
+        state.action_turn = _session_action_turn(state.records, observation)
 
     _mark_replays(state.records)
     current_index = state.cursor.pop("current_group_window_index", None)
@@ -371,8 +350,9 @@ def _record_timing(record: dict[str, Any]) -> dict[str, Any]:
         return {"preexisting": True}
 
     timing = {"turn": record["turn"], "playing_state": record["playing_state"]}
-    if "command_turn" in record:
-        timing["command_turn"] = record["command_turn"]
+    for key in ("command_turn", "event_turn"):
+        if key in record:
+            timing[key] = record[key]
 
     return timing
 
@@ -481,14 +461,14 @@ class CareerLogManager:
         cls._states.clear()
 
     @classmethod
-    def write(cls, folder: Path, observation: CareerLogObservation, menu: CareerCommandMenu) -> bool:
+    def write(cls, folder: Path, observation: CareerLogObservation) -> bool:
         """Reconcile the observation into log.json and events.json, keeping only this career's state in memory."""
         path = folder / "log.json"
         previous = cls._states.get(folder)
         if previous is None:
             previous = _load_log(path)
 
-        state = reconcile_career_log(previous, observation, menu)
+        state = reconcile_career_log(previous, observation)
         changed = (state.records != previous.records or state.window != previous.window
                    or state.cursor != previous.cursor or state.choice_observations != previous.choice_observations)
         write = changed or not path.exists() or not (folder / "events.json").exists()

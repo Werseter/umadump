@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import Event
 from typing import Any, TYPE_CHECKING
 
-from career_log import CareerLogManager, CareerLogObservation, career_command_menu
+from career_log import CareerLogManager, CareerLogObservation
 from logger import logger
 from update_check import CURRENT_VERSION
 
@@ -308,8 +308,7 @@ def write_career_archive_snapshot(output_folder: Path, key: str, snapshot: Caree
         written = _write_immutable_career_payload(key, f"turn {snapshot.turn}", output_path, snapshot.payload)
 
     if snapshot.log_observation is not None:
-        written |= CareerLogManager.write(career_folder, snapshot.log_observation,
-                                          career_command_menu(snapshot.payload))
+        written |= CareerLogManager.write(career_folder, snapshot.log_observation)
 
     if snapshot.finalized_veteran is not None:
         written |= _save_finalized_veteran(career_folder, snapshot.finalized_veteran)
