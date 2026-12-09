@@ -56,6 +56,8 @@ from .trained_chara import _decode_acquired_skill_entry, _decode_factor_info_ent
 if TYPE_CHECKING:
     from extractors.career import CareerChoiceSources, CareerDataExtractionData, CareerFactorSources, CareerRaceSources
 
+_SUCCESSION_STORY_ID = 400000040
+
 ParamIncDecInfoDictPtr: TypeAlias = C_Ptr[GenericDictionary[WorkSingleModeDataParamsIncDecInfoDictionaryEntry]]
 HomeCommand: TypeAlias = tuple[int, WorkSingleModeDataTurnInfoObject]
 RaceHistoryListPtr: TypeAlias = C_Ptr[GenericList[C_Ptr[RaceHistoryInfoObject]]]
@@ -298,7 +300,7 @@ def _decode_pending_succession_event(succession: WorkSingleModeDataSuccessionEve
     return {
         "event_id": f.eventId.value,
         "chara_id": f.charaId.value,
-        "story_id": 400000040,
+        "story_id": _SUCCESSION_STORY_ID,
         "play_timing": 1,
         "event_contents_info": {
             "support_card_id": 0,
@@ -313,13 +315,20 @@ def _decode_pending_succession_event(succession: WorkSingleModeDataSuccessionEve
     }
 
 
+def _iter_pending_events(career: WorkSingleModeDataObject) -> Iterator[C_Ptr[WorkSingleModeDataEventInfoObject]]:
+    if not (queues := career.fields.storyInfoListDic):
+        return
+
+    for queue in queues.contents:
+        if queue.value:
+            yield from (event for event in queue.value.contents if event)
+
+
 def _decode_pending_events(career: WorkSingleModeDataObject) -> list[dict[str, Any]]:
     chara = career.fields.character.contents
     is_team = chara.fields.scenarioId.value == SingleModeScenarioId.TeamRace
-    queues = career.fields.storyInfoListDic
     succession_ptr = career.fields.successionEventInfo
-    events = ([_decode_pending_event(event.contents, is_team) for queue in queues.contents if queue.value
-               for event in queue.value.contents if event] if queues else [])
+    events = [_decode_pending_event(event.contents, is_team) for event in _iter_pending_events(career)]
     if succession_ptr and (synthetic := _decode_pending_succession_event(succession_ptr.contents, is_team)):
         events.append(synthetic)
     return events

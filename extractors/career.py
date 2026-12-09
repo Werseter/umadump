@@ -268,7 +268,8 @@ class CareerChoiceSources:
     rewards: ChoiceRewardDictPtr
 
 
-def _career_choice_sources(data: CareerDataExtractionData) -> CareerChoiceSources | None:
+def _career_event_accessor(data: CareerDataExtractionData) -> C_Ptr[SingleModeEventAccesorObject] | None:
+    """Return what the game made on entering its last story, holding that story's event; each entry makes a new one."""
     change_view = data.single_mode_change_view
     if not change_view or not (accessor := change_view.contents.fields.eventInfoAccesor):
         return None
@@ -278,8 +279,14 @@ def _career_choice_sources(data: CareerDataExtractionData) -> CareerChoiceSource
     actual = accessor.contents._il2cpp_obj.klass
     if expected is not None and (not actual or actual.contents.typeMetadataHandle.address != expected):
         return None
-    if not (event_ptr := accessor.contents.fields.eventInfo):
+
+    return accessor
+
+
+def _career_choice_sources(data: CareerDataExtractionData) -> CareerChoiceSources | None:
+    if not (accessor := data.event_accessor()) or not (event_ptr := accessor.contents.fields.eventInfo):
         return None
+
     event = event_ptr.contents
     fields = data.career.fields
     # ApplyEventChoiceRewardData writes the event ID after populating the cache.
@@ -494,6 +501,9 @@ class CareerDataExtractionData:
     race_info: C_Ptr[RaceInfoObject] | None = None
     finalized_veteran: C_Ptr[TrainedCharaDataObject] | None = None
     single_mode_change_view: C_Ptr[SingleModeChangeViewManagerObject] | None = None
+
+    def event_accessor(self) -> C_Ptr[SingleModeEventAccesorObject] | None:
+        return _career_event_accessor(self)
 
     def choice_sources(self) -> CareerChoiceSources | None:
         return _career_choice_sources(self)
