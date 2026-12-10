@@ -107,6 +107,7 @@ class CareerLogState:
     cursor: dict[str, Any] = field(default_factory=dict)
     choice_observations: list[dict[str, Any]] = field(default_factory=list)
     choice_sources: set[tuple[int, int, int]] = field(default_factory=set)
+    event_observations: list[dict[str, Any]] = field(default_factory=list)
     observed_turn: int = 0  # by the last pass
     observed_events: set[CareerLogEvent] = field(default_factory=set)  # waiting, since a story was last entered
     begun_event: CareerLogEvent | None = None  # the last one seen
@@ -144,8 +145,18 @@ def _load_log(path: Path) -> CareerLogState:
                 or not 1 <= choice["event_sequence"] <= len(records)):
             raise ValueError(f"Invalid career choice sequence: {path}")
 
+    events = payload.get("event_observations", [])
+    if not isinstance(events, list):
+        raise ValueError(f"Invalid career event observations: {path}")
+
+    for index, event in enumerate(events, 1):
+        if (not isinstance(event, dict) or event.get("sequence") != index
+                or any(type(event.get(key)) is not int for key in ("turn", "event_id", "story_id", "play_timing"))
+                or "event_turn" not in event or not (event["event_turn"] is None or type(event["event_turn"]) is int)):
+            raise ValueError(f"Invalid career event observation: {path}")
+
     return CareerLogState(records=records, window=window, cursor=payload.get("cursor", {}),
-                          choice_observations=choices)
+                          choice_observations=choices, event_observations=events)
 
 
 def _same_payload(record: dict[str, Any], entry: CareerLogEntry) -> bool:
@@ -205,20 +216,32 @@ def _same_entry(event: CareerLogEvent | None, other: CareerLogEvent | None) -> b
     return event == other and (event is None or other is not None and event.entry == other.entry)
 
 
-def _see_events(previous: CareerLogState, observation: CareerLogObservation) -> _KnownEvents:
-    """Add the events this pass sees to those counted, if their turn is clear."""
-    known = set(previous.known_events)
+def _see_events(previous: CareerLogState,
+                observation: CareerLogObservation) -> tuple[_KnownEvents, list[dict[str, Any]]]:
+    """Add the events this pass sees to those counted, if their turn is clear, and record each once."""
+    known, records = set(previous.known_events), list(previous.event_observations)
     for event in observation.events:
+        seen = event in previous.observed_events
         # A begun event is new unless the last pass saw its entry, or saw it waiting since; a pending one may be a
-        # recurring story's, at a reused address
-        if not event.pending and (event in previous.observed_events or _same_entry(event, previous.begun_event)):
+        # recurring story's, at a reused address. The begun event a session starts with is of an unclear turn.
+        if not event.pending and (seen or previous.restarting or _same_entry(event, previous.begun_event)):
             continue
 
         turn = _event_turn(previous, observation, event)
+        ids = {"event_id": event.event_id, "story_id": event.story_id, "play_timing": event.play_timing}
         if turn is not None:
             known.add((turn, event.event_id, event.story_id, _TIMING_AFTER_ACTION[event.play_timing]))
+            # A waiting event is seen again on every pass, and after a restart
+            if any(record["event_turn"] == turn and ids.items() <= record.items() for record in records):
+                continue
+        elif seen:
+            continue
 
-    return known
+        records.append({"sequence": len(records) + 1, "turn": observation.turn,
+                        "playing_state": SingleModePlayingState(observation.playing_state).name,
+                        "event_turn": turn, **ids})
+
+    return known, records
 
 
 def _session_action_turn(records: list[dict[str, Any]], observation: CareerLogObservation) -> int | None:
@@ -414,13 +437,15 @@ def reconcile_career_log(previous: CareerLogState, observation: CareerLogObserva
     begun_event = next((event for event in observation.events if not event.pending), previous.begun_event)
     # Entering a story forgets the events seen waiting before it: a later event may reuse their address
     seen_events = previous.observed_events if _same_entry(begun_event, previous.begun_event) else set()
+    known_events, event_observations = _see_events(previous, observation)
     state = CareerLogState(records=list(previous.records), pool_address=observation.pool_address, restarting=False,
                            cursor=dict(observation.cursor), choice_observations=list(previous.choice_observations),
                            choice_sources=set(previous.choice_sources) if same_pool else set(),
+                           event_observations=event_observations,
                            observed_turn=observation.turn,
                            observed_events=seen_events | {event for event in observation.events if event.pending},
                            begun_event=begun_event,
-                           known_events=_see_events(previous, observation), action_turn=previous.action_turn,
+                           known_events=known_events, action_turn=previous.action_turn,
                            unsettled_stories=list(previous.unsettled_stories))
     if sources and sources.keys().isdisjoint(entry.source for entry in observation.entries):
         state.action_turn = None  # the game emptied its log, perhaps with headings not seen
@@ -552,6 +577,8 @@ def _log_payload(state: CareerLogState) -> dict[str, Any]:
         "cursor": state.cursor,
         "choice_source": "retained career event and WorkSingleModeData.eventChoiceRewardDict",
         "choice_observations": state.choice_observations,
+        "event_source": "WorkSingleModeData.storyInfoListDic and successionEventInfo, and the retained career event",
+        "event_observations": state.event_observations,
     }
 
 
@@ -588,7 +615,8 @@ class CareerLogManager:
 
         state = reconcile_career_log(previous, observation)
         changed = (state.records != previous.records or state.window != previous.window
-                   or state.cursor != previous.cursor or state.choice_observations != previous.choice_observations)
+                   or state.cursor != previous.cursor or state.choice_observations != previous.choice_observations
+                   or state.event_observations != previous.event_observations)
         write = changed or not path.exists() or not (folder / "events.json").exists()
         if write:
             # Commit the canonical log last. A failed companion write must not make
