@@ -2,7 +2,7 @@
 """Structured game-data extraction from live processes and full-memory minidumps."""
 from __future__ import annotations
 
-import platform
+import os
 import signal
 import sys
 import time
@@ -640,6 +640,15 @@ def _run_live_watch_loop(args: Namespace, stop: StopRequest) -> None:
     logger.info("Stopping %s", attach.label.lower())
 
 
+def _system_name() -> str:
+    """Name the system; on Windows avoid using WMI query"""
+    if sys.platform == "win32":
+        return "Windows {}.{}.{}".format(*sys.getwindowsversion()[:3])
+
+    system = os.uname()
+    return f"{system.sysname} {system.release} {system.machine}"
+
+
 def run_session(args: Namespace, log_file: Optional[Path], stop: StopRequest) -> None:
     """Run the selected extraction mode after the frontend has configured logging.
 
@@ -652,7 +661,7 @@ def run_session(args: Namespace, log_file: Optional[Path], stop: StopRequest) ->
         logger.info("Debug log: %s", log_file)
 
     logger.info("Python %s on %s; rerun mode %s, poll interval %ss; working folder %s, output folder %s",
-                platform.python_version(), platform.platform(), args.rerun_mode, args.poll_interval, Path.cwd(),
+                sys.version.split()[0], _system_name(), args.rerun_mode, args.poll_interval, Path.cwd(),
                 args.output_dir or "the working folder")
 
     if not args.no_update_check:
