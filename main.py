@@ -36,6 +36,8 @@ from extractors.race import (RaceReplayOutput, extract_race_info_replay, race_re
                              resolve_race_info_replay)
 from extractors.runner import (ExtractionRunState, ExtractorPassSkips, ExtractorTimings, prepare_extractor_runs,
                                run_extractor_runs, write_json_file)
+from extractors.succession_trained_chara import (extract_succession_trained_chara_data,
+                                                 resolve_succession_trained_chara_data)
 from extractors.talk_gallery import extract_talk_gallery, resolve_talk_gallery
 from extractors.team_stadium import extract_team_stadium_replay, resolve_team_stadium_replay
 from extractors.trained_chara import extract_trained_chara_data, resolve_trained_chara_data
@@ -125,6 +127,12 @@ EXTRACTORS: ExtractorSelection = (
             output_path=Path("friend_data.json"),
             resolve=resolve_friend_data,
             extract=extract_friend_data,
+    ),
+    Extractor(
+            name="succession_trained_chara_data",
+            output_path=Path("succession_trained_chara_data.json"),
+            resolve=resolve_succession_trained_chara_data,
+            extract=extract_succession_trained_chara_data,
     ),
     Extractor(
             name="honor_data",

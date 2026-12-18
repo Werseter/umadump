@@ -86,6 +86,29 @@ def friend_data_export:
     .user_info_summary_list |= sort_by(.viewer_id) |
     .follower_info_summary_list |= sort_by(.viewer_id);
 
+# API pre_single_mode/index -> succession_trained_chara_api
+# succession_trained_chara_data.json -> succession_trained_chara_export
+# Borrowable parents. The client records each lender as the veteran's owner and keeps
+# no circle chat or ranking check state for them.
+def normalize_succession_trained_chara_list:
+    .succession_trained_chara_array |= (normalize_trained_chara_array | map(.owner_viewer_id = .viewer_id)) |
+    .summary_user_info_array |= map(
+        .circle_user |= (
+            if . == null then . else
+                .last_check_post_id = 0 |
+                .ranking_result_check_time = "0000-00-00 00:00:00"
+            end
+        )
+    );
+
+def succession_trained_chara_api:
+    .data |
+    {succession_trained_chara_data, event_succession_trained_chara_data} |
+    map_values(normalize_succession_trained_chara_list);
+
+def succession_trained_chara_export:
+    map_values(.succession_trained_chara_array |= trained_chara_export);
+
 # API load/index -> honor_data_api; honor_data.json -> pass_through
 def honor_data_api:
     .data.honor_info;
