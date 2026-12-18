@@ -4,14 +4,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-from ctypes_utils import C_Ptr
+from ctypes_utils import C_Ptr, StructOrSimple
+from game_structs.collections import GenericArrayPtr
 from game_structs.single_mode_start import (HomeHubViewControllerObject, SingleModeStartEntryInfoObject,
                                             SingleModeStartViewControllerObject)
 from game_structs.ui import SceneManagerObject
 from il2cpp_structs import RuntimeIl2CppObject
 from json_encoders.succession_trained_chara import decode_succession_trained_chara_data
 from logger import logger
-from .common import ExtractorContext, ExtractorFingerprint, object_array_fingerprint
+from schema_validation import TransientRuntimeValidationError
+from .common import ExtractorContext, ExtractorFingerprint, array_fingerprint
 
 
 @dataclass(frozen=True)
@@ -26,11 +28,21 @@ class SuccessionTrainedCharaExtractionData:
             "succession_trained_chara_data",
             self.controller_address,
             self.entry_address,
-            object_array_fingerprint("rental", fields.rentalTrainedCharaArray),
-            object_array_fingerprint("rental_users", fields.rentalUserInfoArray),
-            object_array_fingerprint("event_rental", fields.eventRentalTrainedCharaArray),
-            object_array_fingerprint("event_rental_users", fields.eventRentalUserInfoArray),
+            _elements_fingerprint("rental", fields.rentalTrainedCharaArray),
+            _elements_fingerprint("rental_users", fields.rentalUserInfoArray),
+            _elements_fingerprint("event_rental", fields.eventRentalTrainedCharaArray),
+            _elements_fingerprint("event_rental_users", fields.eventRentalUserInfoArray),
         )
+
+
+def _elements_fingerprint[T: StructOrSimple](name: str, items: GenericArrayPtr[C_Ptr[T]]) -> ExtractorFingerprint:
+    """Fingerprint every element, so a list refilled in place is exported again."""
+    return name, array_fingerprint(items), tuple(item.address for item in items)
+
+
+def _require_filled[T: StructOrSimple](name: str, items: GenericArrayPtr[C_Ptr[T]]) -> None:
+    if any(not item for item in items):
+        raise TransientRuntimeValidationError(f'{name} has unfilled slots')
 
 
 def _view_name(controller: C_Ptr[RuntimeIl2CppObject]) -> Optional[str]:
@@ -64,6 +76,10 @@ def resolve_succession_trained_chara_data(context: ExtractorContext) -> Optional
     # The lists are filled when the parent selection step loads them; until then nothing is exported.
     if not fields.rentalTrainedCharaArray and not fields.eventRentalTrainedCharaArray:
         return None
+    _require_filled("Rental parents", fields.rentalTrainedCharaArray)
+    _require_filled("Rental users", fields.rentalUserInfoArray)
+    _require_filled("Event rental parents", fields.eventRentalTrainedCharaArray)
+    _require_filled("Event rental users", fields.eventRentalUserInfoArray)
     return SuccessionTrainedCharaExtractionData(controller.address, entry_ptr.address, entry)
 
 

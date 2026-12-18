@@ -110,8 +110,8 @@ def _decode_succession_trained_chara_list(
         trained_charas: GenericArrayPtr[C_Ptr[TrainedCharaDataObject]],
         user_infos: GenericArrayPtr[C_Ptr[UserInfoAtFriendObject]]) -> dict[str, list[dict[str, Any]]]:
     return {
-        "succession_trained_chara_array": [_decode_trained_chara_entry(x.contents) for x in trained_charas if x],
-        "summary_user_info_array": [_decode_summary_user_info_entry(x.contents) for x in user_infos if x],
+        "succession_trained_chara_array": [_decode_trained_chara_entry(x.contents) for x in trained_charas],
+        "summary_user_info_array": [_decode_summary_user_info_entry(x.contents) for x in user_infos],
     }
 
 
