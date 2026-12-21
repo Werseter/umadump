@@ -11,7 +11,7 @@ from game_structs.trained_chara import (FactorDataObject, FactorDataUpgradeHisto
                                         FavoriteDataDictionaryEntry, RaceHistoryInfoObject, SuccessionCharaDataObject,
                                         TrainedCharaDataObject, TrainedCharaSupportCardDataObject)
 from logger import logger
-from .common import JST, timestamp_to_str
+from .common import timestamp_to_str
 
 if TYPE_CHECKING:
     from extractors.trained_chara import TrainedCharaExtractionData
@@ -57,7 +57,7 @@ def _decode_race_history_entry(entry: RaceHistoryInfoObject) -> dict[str, int]:
 def _decode_factor_data_entry(entry: FactorDataObject) -> dict[str, int]:
     f = entry.fields
     return {
-        "factor_id": f.factorId.value,
+        "factor_id": f.baseFactorId.value,
         "level": f.factorLv.value,
     }
 
@@ -77,7 +77,7 @@ def _decode_factor_extend_history_entry(position_id: SuccessionCharaPosition | i
         "position_id": int(position_id),
         "base_factor_id": base_factor_id,
         "factor_id": f.factorId.value,
-        "register_time": timestamp_to_str(f.upgradeDate.value, tz=JST),
+        "register_time": timestamp_to_str(f.upgradeDate.value),
     }
 
 
@@ -117,6 +117,13 @@ def _decode_trained_chara_entry(entry: TrainedCharaDataObject) -> dict[str, Any]
     wins = f.singleWinNum.value
     if wins == -1 and f.singleModeRaceResultArray:
         wins = sum(race['result_rank'] == 1 for race in race_results)
+
+    factor_extend_array = _decode_factor_extend_array(SuccessionCharaPosition.SELF, f.factorDataArray)
+    for succession_chara in f.successionCharaList.contents:
+        succession_fields = succession_chara.contents.fields
+        factor_extend_array += _decode_factor_extend_array(succession_fields.positionId.value,
+                                                           succession_fields.factorDataArray)
+
     return {
         "viewer_id": f.viewerId.value,
         "trained_chara_id": f.id.value,
@@ -169,7 +176,7 @@ def _decode_trained_chara_entry(entry: TrainedCharaDataObject) -> dict[str, Any]
         "win_saddle_id_array": [x.value for x in f.winSaddleIdArray],
         "nickname_id_array": [x.value for x in f.nickNameIdArray],
         "factor_info_array": [_decode_factor_data_entry(x.contents) for x in f.factorDataArray],
-        "factor_extend_array": _decode_factor_extend_array(SuccessionCharaPosition.SELF, f.factorDataArray),
+        "factor_extend_array": factor_extend_array,
         "succession_chara_array": [
             _decode_succession_chara_entry(x.contents) for x in f.successionCharaList.contents],
         "icon_type": f.favoriteData.contents.fields.type if f.favoriteData else 0,
