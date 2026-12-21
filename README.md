@@ -144,6 +144,13 @@ screen to populate race IDs and win counts for `trophy_data.json`. Both use the
 same JSON shape; a limited or incomplete capture does not overwrite the detailed
 file.
 
+## Borrowable parents
+
+Open the parent selection while setting up a career to save
+`succession_trained_chara_data.json`: the friends' veterans offered for borrowing, each with
+her parents and grandparents and their sparks, and the lenders' profiles, in the shape of the
+`pre_single_mode/index` reply. Event rentals are under `event_succession_trained_chara_data`.
+
 ## Gacha history
 
 Leave watch or daemon mode running while pulling to save the final results. Open the
